@@ -233,8 +233,12 @@ serve(async (req) => {
       const text = data.choices?.[0]?.message?.content;
       if (!text) throw new Error("No response from AI model");
 
-      const jsonMatch = text.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) throw new Error("AI returned invalid format. Please try again.");
+      const firstBrace = text.indexOf("{");
+      const lastBrace = text.lastIndexOf("}");
+      if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+        throw new Error("AI returned invalid format. Please try again.");
+      }
+      const jsonStr = text.substring(firstBrace, lastBrace + 1);
 
       let quizData: any;
       try {
