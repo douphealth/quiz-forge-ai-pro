@@ -242,7 +242,7 @@ serve(async (req) => {
 
       let quizData: any;
       try {
-        quizData = JSON.parse(jsonMatch[0]);
+        quizData = JSON.parse(jsonStr);
       } catch (parseErr) {
         throw new Error("AI returned malformed JSON. Please try again.");
       }
