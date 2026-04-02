@@ -168,7 +168,7 @@ serve(async (req) => {
         { role: "user", content: buildUserPrompt(title || "Untitled", content, count, diff, types, lang, topics) },
       ],
       temperature: 0.7,
-      max_tokens: 8192,
+      max_tokens: 4096,
     };
 
     // Retry logic: try up to 2 times
