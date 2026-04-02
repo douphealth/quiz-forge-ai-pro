@@ -173,9 +173,9 @@ serve(async (req) => {
 
     // Retry logic: try up to 2 times
     let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 1; attempt++) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 90_000);
+      const timeoutId = setTimeout(() => controller.abort(), 60_000);
 
       let response: Response;
       try {
