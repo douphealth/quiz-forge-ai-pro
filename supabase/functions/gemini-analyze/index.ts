@@ -128,7 +128,7 @@ RULES:
 - fill_blank: options = [], correct_answer = the answer text
 
 ARTICLE:
-${content.slice(0, 15000)}`;
+${content.slice(0, 8000)}`;
 }
 
 serve(async (req) => {
@@ -168,14 +168,14 @@ serve(async (req) => {
         { role: "user", content: buildUserPrompt(title || "Untitled", content, count, diff, types, lang, topics) },
       ],
       temperature: 0.7,
-      max_tokens: 8192,
+      max_tokens: 4096,
     };
 
     // Retry logic: try up to 2 times
     let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 1; attempt++) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 90_000);
+      const timeoutId = setTimeout(() => controller.abort(), 60_000);
 
       let response: Response;
       try {
@@ -233,12 +233,16 @@ serve(async (req) => {
       const text = data.choices?.[0]?.message?.content;
       if (!text) throw new Error("No response from AI model");
 
-      const jsonMatch = text.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) throw new Error("AI returned invalid format. Please try again.");
+      const firstBrace = text.indexOf("{");
+      const lastBrace = text.lastIndexOf("}");
+      if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+        throw new Error("AI returned invalid format. Please try again.");
+      }
+      const jsonStr = text.substring(firstBrace, lastBrace + 1);
 
       let quizData: any;
       try {
-        quizData = JSON.parse(jsonMatch[0]);
+        quizData = JSON.parse(jsonStr);
       } catch (parseErr) {
         throw new Error("AI returned malformed JSON. Please try again.");
       }
