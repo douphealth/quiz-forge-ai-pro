@@ -128,7 +128,7 @@ RULES:
 - fill_blank: options = [], correct_answer = the answer text
 
 ARTICLE:
-${content.slice(0, 15000)}`;
+${content.slice(0, 8000)}`;
 }
 
 serve(async (req) => {
