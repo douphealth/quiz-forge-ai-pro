@@ -20,6 +20,27 @@ const LOVABLE_MODELS = new Set([
   "openai/gpt-5.2",
 ]);
 
+/** Strip CSS, style tags, script tags, and HTML markup — keep only text */
+function extractTextContent(raw: string): string {
+  let s = raw;
+  // Remove <style>...</style> blocks
+  s = s.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "");
+  // Remove <script>...</script> blocks
+  s = s.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "");
+  // Remove inline CSS blocks (bare CSS rules like .class{...})
+  s = s.replace(/[.#@][a-zA-Z_][\w\-.*,\s:#>\[\]=~^|()]*\{[^}]*\}/g, "");
+  // Remove CSS custom properties blocks
+  s = s.replace(/:root\s*\{[^}]*\}/g, "");
+  // Remove remaining HTML tags but keep text
+  s = s.replace(/<[^>]+>/g, " ");
+  // Decode common HTML entities
+  s = s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ");
+  // Collapse whitespace
+  s = s.replace(/\s+/g, " ").trim();
+  return s;
+}
+
 function resolveProvider(
   requestedProvider: string | undefined,
   requestedModel: string | undefined,
@@ -27,26 +48,17 @@ function resolveProvider(
 ): { provider: "lovable" | "openrouter"; model: string; warning: string | null } {
   const model = typeof requestedModel === "string" ? requestedModel.trim() : "";
 
-  // Explicit openrouter with user key
   if (requestedProvider === "openrouter" && userApiKey) {
     return { provider: "openrouter", model: model || "google/gemini-2.5-flash", warning: null };
   }
-
-  // If the model is in Lovable's set, always use Lovable (fastest)
   if (model && LOVABLE_MODELS.has(model)) {
     return { provider: "lovable", model, warning: null };
   }
-
-  // Non-Lovable model with OpenRouter key
   if (model && !LOVABLE_MODELS.has(model)) {
     const orKey = userApiKey || Deno.env.get("OPENROUTER_API_KEY");
-    if (orKey) {
-      return { provider: "openrouter", model, warning: null };
-    }
-    return { provider: "lovable", model: "google/gemini-2.5-flash", warning: `Model "${model}" unavailable without OpenRouter key. Using Gemini 2.5 Flash instead.` };
+    if (orKey) return { provider: "openrouter", model, warning: null };
+    return { provider: "lovable", model: "google/gemini-2.5-flash", warning: `Model "${model}" unavailable without OpenRouter key. Using Gemini 2.5 Flash.` };
   }
-
-  // Default: fastest reliable model via Lovable
   return { provider: "lovable", model: "google/gemini-2.5-flash", warning: null };
 }
 
@@ -65,249 +77,170 @@ function getConfig(provider: "lovable" | "openrouter", userApiKey?: string) {
   return { url: "https://ai.gateway.lovable.dev/v1/chat/completions", apiKey: key, headers: {} };
 }
 
-function buildSystemPrompt(): string {
-  return `You are QuizForge AI — the world's most advanced educational quiz engine trusted by Fortune 500 companies, top universities, and leading e-learning platforms.
-
-Your quizzes are LEGENDARY for their quality. You produce quiz questions that:
-- Test DEEP understanding, not surface recall
-- Use real-world scenarios and applied knowledge
-- Have plausible, educational distractors
-- Include rich explanations that teach even when answered correctly
-
-You ALWAYS return valid JSON. Never add markdown fences or extra text.`;
-}
-
-function buildUserPrompt(title: string, content: string, count: number, diff: string, types: string, lang: string, topics: string): string {
-  return `Create an exceptional quiz from: "${title}"
-
-SPECS: ${count} questions | Difficulty: ${diff} | Types: ${types} | Language: ${lang}
-${topics}
-
-QUESTION DESIGN RULES:
-- Use Bloom's Taxonomy: mix Remember, Understand, Apply, and Analyze levels
-- Frame questions as scenarios: "Given X, what would happen if..."
-- Each question MUST have exactly ONE unambiguous correct answer
-- Vary difficulty: include easy warm-ups, challenging mid-section, and hard finishers
-- Order from easier → harder for pedagogical flow
-
-ANSWER OPTION RULES:
-- All wrong answers must be PLAUSIBLE (common misconceptions)
-- Options should be similar length and grammatical structure
-- Never use "All of the above" or "None of the above"
-- Randomize correct answer position across questions
-
-EXPLANATION RULES (CRITICAL — this is what makes our quizzes premium):
-- Every explanation MUST be 3-5 sentences minimum
-- Explain WHY the correct answer is right with evidence from the article
-- Explain WHY the most tempting wrong answer is wrong
-- Include a "💡 Pro Tip" or interesting fact when possible
-- Make explanations feel like mini-lessons
-
-Return this exact JSON structure:
-{
-  "title": "Quiz: ${title}",
-  "description": "A compelling 2-sentence description",
-  "questions": [
-    {
-      "question_text": "Well-crafted scenario question",
-      "question_type": "multiple_choice",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
-      "correct_answer": "2",
-      "explanation": "Detailed educational explanation with 💡 Pro Tip...",
-      "difficulty": "medium",
-      "points": 2,
-      "bloom_level": "apply"
-    }
-  ]
-}
-
-RULES:
-- correct_answer = 0-based index as STRING
-- true_false: options = ["True", "False"], correct_answer = "0" or "1"
-- Points: easy=1, medium=2, hard=3
-- fill_blank: options = [], correct_answer = the answer text
-
-ARTICLE:
-${content.slice(0, 8000)}`;
-}
-
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
-    const {
-      content, title, model, provider, openrouter_api_key,
-      numQuestions, difficulty, questionTypes, language, focusTopics,
-    } = await req.json();
+    const body = await req.json();
+    const rawContent = body.content;
+    const title = body.title || "Untitled";
+    const userKey = typeof body.openrouter_api_key === "string" ? body.openrouter_api_key.trim() : undefined;
 
-    if (!content) {
+    if (!rawContent) {
       return new Response(JSON.stringify({ error: "Content is required" }), {
         status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const userKey = typeof openrouter_api_key === "string" ? openrouter_api_key.trim() : undefined;
-    const resolved = resolveProvider(provider, model, userKey);
+    // CRITICAL: Strip CSS/HTML to extract only article text — prevents CPU overload
+    const cleanText = extractTextContent(rawContent);
+    if (cleanText.length < 50) {
+      return new Response(JSON.stringify({ error: "Could not extract meaningful text from the content. The page may be mostly styling/code." }), {
+        status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const resolved = resolveProvider(body.provider, body.model, userKey);
     const config = getConfig(resolved.provider, userKey);
 
-    const count = numQuestions || 10;
-    const diff = difficulty || "mixed";
-    const lang = language || "English";
-    const types = questionTypes?.length ? questionTypes.join(", ") : "multiple_choice";
-    const topics = focusTopics?.length ? `Focus on: ${focusTopics.join(", ")}.` : "";
+    const count = body.numQuestions || 10;
+    const diff = body.difficulty || "mixed";
+    const lang = body.language || "English";
+    const types = body.questionTypes?.length ? body.questionTypes.join(", ") : "multiple_choice";
+    const topics = body.focusTopics?.length ? `Focus on: ${body.focusTopics.join(", ")}.` : "";
 
-    console.log(`[gemini-analyze] provider=${resolved.provider} model=${resolved.model}`);
-    if (resolved.warning) console.warn(`[gemini-analyze] ${resolved.warning}`);
+    console.log(`[gemini-analyze] provider=${resolved.provider} model=${resolved.model} text=${cleanText.length}chars`);
+
+    // Truncate to 6000 chars max to stay well within CPU budget
+    const articleText = cleanText.slice(0, 6000);
 
     const payload = {
       model: resolved.model,
       messages: [
-        { role: "system", content: buildSystemPrompt() },
-        { role: "user", content: buildUserPrompt(title || "Untitled", content, count, diff, types, lang, topics) },
+        {
+          role: "system",
+          content: `You are QuizForge AI — an expert quiz generator. Return ONLY valid JSON, no markdown fences. Create high-quality educational questions with detailed explanations.`,
+        },
+        {
+          role: "user",
+          content: `Create a quiz from: "${title}"
+
+SPECS: ${count} questions | Difficulty: ${diff} | Types: ${types} | Language: ${lang}
+${topics}
+
+Return JSON: {"title":"...","description":"...","questions":[{"question_text":"...","question_type":"multiple_choice","options":["A","B","C","D"],"correct_answer":"0","explanation":"...","difficulty":"medium","points":2,"bloom_level":"apply"}]}
+
+Rules: correct_answer = 0-based index as string. true_false: options=["True","False"]. fill_blank: options=[], correct_answer=answer text. Points: easy=1, medium=2, hard=3.
+
+ARTICLE:
+${articleText}`,
+        },
       ],
       temperature: 0.7,
       max_tokens: 4096,
     };
 
-    // Retry logic: try up to 2 times
-    let lastError = "";
-    for (let attempt = 0; attempt < 1; attempt++) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 60_000);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 55_000);
 
-      let response: Response;
-      try {
-        response = await fetch(config.url, {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${config.apiKey}`,
-            "Content-Type": "application/json",
-            ...config.headers,
-          },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-      } catch (fetchErr: any) {
-        clearTimeout(timeoutId);
-        if (fetchErr.name === "AbortError") {
-          lastError = "AI model timed out (>90s). Try a faster model like google/gemini-2.5-flash.";
-          if (attempt === 0) { console.warn("[gemini-analyze] timeout, retrying..."); continue; }
-          return new Response(JSON.stringify({ error: lastError }), {
-            status: 504, headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
-        }
-        throw fetchErr;
-      }
-      clearTimeout(timeoutId);
-
-      if (response.status === 429) {
-        if (attempt === 0) { await new Promise(r => setTimeout(r, 3000)); continue; }
-        return new Response(JSON.stringify({ error: "Rate limited. Wait a moment and try again." }), {
-          status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      if (response.status === 402) {
-        return new Response(JSON.stringify({ error: "Credits exhausted. Please add funds." }), {
-          status: 402, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      if (!response.ok) {
-        const errText = await response.text();
-        console.error(`[gemini-analyze] ${resolved.provider} error ${response.status}:`, errText);
-        let msg = `AI error (${response.status})`;
-        try {
-          const j = JSON.parse(errText);
-          msg = j?.error?.message || j?.error || j?.message || msg;
-        } catch {}
-        if (attempt === 0) { lastError = String(msg); continue; }
-        return new Response(JSON.stringify({ error: String(msg), warning: resolved.warning }), {
-          status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      // Success
-      const data = await response.json();
-      const text = data.choices?.[0]?.message?.content;
-      if (!text) throw new Error("No response from AI model");
-
-      const firstBrace = text.indexOf("{");
-      const lastBrace = text.lastIndexOf("}");
-      if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
-        throw new Error("AI returned invalid format. Please try again.");
-      }
-      const jsonStr = text.substring(firstBrace, lastBrace + 1);
-
-      let quizData: any;
-      try {
-        quizData = JSON.parse(jsonStr);
-      } catch (parseErr) {
-        throw new Error("AI returned malformed JSON. Please try again.");
-      }
-
-      // Validate quiz structure with strict checks
-      if (!quizData.questions || !Array.isArray(quizData.questions) || quizData.questions.length === 0) {
-        throw new Error("AI returned empty quiz. Please try again.");
-      }
-
-      // Validate and sanitize each question
-      const validatedQuestions = quizData.questions.map((q: any, i: number) => {
-        if (!q.question_text || typeof q.question_text !== "string") {
-          throw new Error(`Question ${i + 1} missing question_text`);
-        }
-        const qType = q.question_type || "multiple_choice";
-        const options = Array.isArray(q.options) ? q.options.filter((o: any) => typeof o === "string") : [];
-        
-        // Validate correct_answer
-        let correctAnswer = String(q.correct_answer ?? "0");
-        if (qType === "multiple_choice" || qType === "true_false") {
-          const idx = parseInt(correctAnswer, 10);
-          if (isNaN(idx) || idx < 0 || idx >= options.length) {
-            correctAnswer = "0"; // Default to first option if invalid
-          }
-        }
-
-        // Validate difficulty
-        const validDifficulties = ["easy", "medium", "hard"];
-        const difficulty = validDifficulties.includes(q.difficulty) ? q.difficulty : "medium";
-
-        // Validate points
-        const points = typeof q.points === "number" && q.points >= 1 && q.points <= 10 ? q.points : (difficulty === "easy" ? 1 : difficulty === "hard" ? 3 : 2);
-
-        // Validate bloom level
-        const validBloomLevels = ["remember", "understand", "apply", "analyze", "evaluate", "create"];
-        const bloomLevel = validBloomLevels.includes(q.bloom_level) ? q.bloom_level : null;
-
-        return {
-          question_text: q.question_text.trim(),
-          question_type: qType,
-          options,
-          correct_answer: correctAnswer,
-          explanation: typeof q.explanation === "string" ? q.explanation.trim() : "No explanation provided.",
-          difficulty,
-          points,
-          bloom_level: bloomLevel,
-        };
+    let response: Response;
+    try {
+      response = await fetch(config.url, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${config.apiKey}`,
+          "Content-Type": "application/json",
+          ...config.headers,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
       });
+    } catch (fetchErr: any) {
+      clearTimeout(timeoutId);
+      if (fetchErr.name === "AbortError") {
+        return new Response(JSON.stringify({ error: "AI timed out. Try a faster model." }), {
+          status: 504, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      throw fetchErr;
+    }
+    clearTimeout(timeoutId);
 
-      quizData.questions = validatedQuestions;
-
-      const usage = data.usage || {};
-      return new Response(JSON.stringify({
-        ...quizData,
-        usage,
-        provider: resolved.provider,
-        model: resolved.model,
-        warning: resolved.warning,
-      }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+    if (response.status === 429) {
+      return new Response(JSON.stringify({ error: "Rate limited. Wait a moment and try again." }), {
+        status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (response.status === 402) {
+      return new Response(JSON.stringify({ error: "Credits exhausted. Please add funds." }), {
+        status: 402, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (!response.ok) {
+      const errText = await response.text();
+      console.error(`[gemini-analyze] error ${response.status}:`, errText);
+      let msg = `AI error (${response.status})`;
+      try { const j = JSON.parse(errText); msg = j?.error?.message || j?.error || msg; } catch {}
+      return new Response(JSON.stringify({ error: String(msg), warning: resolved.warning }), {
+        status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    return new Response(JSON.stringify({ error: lastError || "Generation failed after retries" }), {
-      status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+    const data = await response.json();
+    const text = data.choices?.[0]?.message?.content;
+    if (!text) throw new Error("No response from AI model");
+
+    // Extract JSON — simple indexOf approach (no regex, minimal CPU)
+    const firstBrace = text.indexOf("{");
+    const lastBrace = text.lastIndexOf("}");
+    if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+      throw new Error("AI returned invalid format. Please try again.");
+    }
+
+    let quizData: any;
+    try {
+      quizData = JSON.parse(text.substring(firstBrace, lastBrace + 1));
+    } catch {
+      throw new Error("AI returned malformed JSON. Please try again.");
+    }
+
+    if (!quizData.questions || !Array.isArray(quizData.questions) || quizData.questions.length === 0) {
+      throw new Error("AI returned empty quiz. Please try again.");
+    }
+
+    // Minimal validation — no heavy loops
+    const questions = quizData.questions.map((q: any) => {
+      const opts = Array.isArray(q.options) ? q.options : [];
+      let ca = String(q.correct_answer ?? "0");
+      if (q.question_type !== "fill_blank") {
+        const idx = parseInt(ca, 10);
+        if (isNaN(idx) || idx < 0 || idx >= opts.length) ca = "0";
+      }
+      const d = ["easy", "medium", "hard"].includes(q.difficulty) ? q.difficulty : "medium";
+      return {
+        question_text: String(q.question_text || "").trim(),
+        question_type: q.question_type || "multiple_choice",
+        options: opts,
+        correct_answer: ca,
+        explanation: String(q.explanation || "No explanation provided.").trim(),
+        difficulty: d,
+        points: d === "easy" ? 1 : d === "hard" ? 3 : 2,
+        bloom_level: q.bloom_level || null,
+      };
+    });
+
+    quizData.questions = questions;
+
+    return new Response(JSON.stringify({
+      ...quizData,
+      usage: data.usage || {},
+      provider: resolved.provider,
+      model: resolved.model,
+      warning: resolved.warning,
+    }), {
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err: any) {
     console.error("[gemini-analyze] error:", err.message);
