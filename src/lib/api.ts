@@ -71,4 +71,13 @@ export const api = {
 
   exportQuizHtml: (body: { quiz_id?: string; quiz_data?: any }) =>
     callEdgeFunction<{ html: string }>("export-quiz-html", body),
+
+  checkGeneration: (body: { job_id: string }) =>
+    callEdgeFunction<{
+      id: string;
+      status: string;
+      progress: number;
+      result: any;
+      error: string | null;
+    }>("check-generation", body),
 };
