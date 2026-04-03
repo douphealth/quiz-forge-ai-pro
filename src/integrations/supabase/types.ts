@@ -144,6 +144,45 @@ export type Database = {
           },
         ]
       }
+      generation_jobs: {
+        Row: {
+          created_at: string | null
+          error: string | null
+          id: string
+          input: Json
+          org_id: string | null
+          progress: number | null
+          result: Json | null
+          status: string
+          updated_at: string | null
+          user_id: string
+        }
+        Insert: {
+          created_at?: string | null
+          error?: string | null
+          id?: string
+          input?: Json
+          org_id?: string | null
+          progress?: number | null
+          result?: Json | null
+          status?: string
+          updated_at?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string | null
+          error?: string | null
+          id?: string
+          input?: Json
+          org_id?: string | null
+          progress?: number | null
+          result?: Json | null
+          status?: string
+          updated_at?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       organizations: {
         Row: {
           created_at: string | null

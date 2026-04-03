@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Sparkles, Brain, Lightbulb, CheckCircle2, Zap } from "lucide-react";
+import { Sparkles, Brain, Lightbulb, CheckCircle2, Zap, AlertTriangle, ArrowLeft, RotateCcw } from "lucide-react";
 import { useQuizGenerationStore } from "@/stores/quizGenerationStore";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "@/hooks/use-toast";
+import { Button } from "@/components/ui/button";
 
 const STATUS_STEPS = [
   { msg: "Analyzing content structure...", icon: Brain, duration: 4000 },
@@ -21,22 +22,30 @@ export function StepGenerating() {
   const started = useRef(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [progress, setProgress] = useState(5);
+  const pollRef = useRef<ReturnType<typeof setInterval>>();
+  const statusRef = useRef<ReturnType<typeof setInterval>>();
+  const progressRef = useRef<ReturnType<typeof setInterval>>();
+
+  const cleanup = useCallback(() => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    if (statusRef.current) clearInterval(statusRef.current);
+    if (progressRef.current) clearInterval(progressRef.current);
+  }, []);
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
 
     let idx = 0;
-    const statusInterval = setInterval(() => {
+    statusRef.current = setInterval(() => {
       idx = Math.min(idx + 1, STATUS_STEPS.length - 1);
       setStepIdx(idx);
     }, 4500);
     store.setField("generationStatus", STATUS_STEPS[0].msg);
     store.setField("generating", true);
 
-    // Smooth progress animation
-    const progressInterval = setInterval(() => {
-      setProgress(prev => Math.min(prev + 1.2, 88));
+    progressRef.current = setInterval(() => {
+      setProgress(prev => Math.min(prev + 0.8, 85));
     }, 1000);
 
     const generate = async () => {
@@ -45,61 +54,7 @@ export function StepGenerating() {
           ? (store.openrouterApiKey || localStorage.getItem("quizforge_openrouter_api_key") || undefined)
           : undefined;
 
-        const abortController = new AbortController();
-        const clientTimeout = setTimeout(() => abortController.abort(), 100_000);
-
-        let quizData: any;
-        let quizError: any;
-        try {
-          const result = await supabase.functions.invoke("gemini-analyze", {
-            body: {
-              content: store.contentBody,
-              title: store.contentTitle,
-              provider: store.provider,
-              model: store.model,
-              openrouter_api_key: resolvedApiKey,
-              numQuestions: store.numQuestions,
-              difficulty: store.difficulty,
-              questionTypes: store.questionTypes,
-              language: store.language,
-              focusTopics: store.focusTopics,
-            },
-          });
-          quizData = result.data;
-          quizError = result.error;
-        } catch (fetchErr: any) {
-          clearTimeout(clientTimeout);
-          if (fetchErr.name === "AbortError") {
-            throw new Error("Request timed out. Try a faster model like google/gemini-2.5-flash.");
-          }
-          throw fetchErr;
-        }
-        clearTimeout(clientTimeout);
-
-        // Handle edge function errors
-        if (quizError) {
-          let errorMsg = "Quiz generation failed";
-          try {
-            if (typeof quizError === "object" && quizError.message) errorMsg = quizError.message;
-            if (typeof (quizError as any)?.context?.json === "function") {
-              const b = await (quizError as any).context.json();
-              if (b?.error) errorMsg = b.error;
-            }
-          } catch {}
-          if (errorMsg.includes("non-2xx")) {
-            errorMsg = "Generation failed. The AI model may be unavailable. Try google/gemini-2.5-flash (Lovable AI).";
-          }
-          throw new Error(errorMsg);
-        }
-        if (quizData?.error) throw new Error(quizData.error);
-        if (quizData?.warning) {
-          toast({ title: "Note", description: quizData.warning });
-        }
-
-        setProgress(92);
-        store.setField("generationStatus", "Saving quiz...");
-
-        // Get user's org_id
+        // Get user's org_id first
         const { data: profile } = await supabase
           .from("profiles")
           .select("org_id")
@@ -108,39 +63,121 @@ export function StepGenerating() {
 
         if (!profile?.org_id) throw new Error("No organization found. Please set up your org first.");
 
-        setProgress(96);
-
-        // Save quiz + questions
-        const { data: savedQuiz, error: saveError } = await supabase.functions.invoke("save-quiz", {
-          body: {
-            title: quizData.title,
-            description: quizData.description,
-            questions: quizData.questions,
-            source_urls: store.sourceUrl ? [store.sourceUrl] : [],
-            created_by: user!.id,
+        // Create a generation job
+        const { data: job, error: jobError } = await supabase
+          .from("generation_jobs")
+          .insert({
+            user_id: user!.id,
             org_id: profile.org_id,
+            status: "processing",
+            input: {
+              content: store.contentBody,
+              title: store.contentTitle,
+              provider: store.provider,
+              model: store.model,
+            },
+          })
+          .select("id")
+          .single();
+
+        if (jobError || !job) throw new Error("Failed to create generation job");
+
+        // Kick off background generation
+        const { error: invokeError } = await supabase.functions.invoke("gemini-analyze", {
+          body: {
+            content: store.contentBody,
+            title: store.contentTitle,
+            provider: store.provider,
             model: store.model,
+            openrouter_api_key: resolvedApiKey,
+            numQuestions: store.numQuestions,
+            difficulty: store.difficulty,
+            questionTypes: store.questionTypes,
+            language: store.language,
+            focusTopics: store.focusTopics,
+            job_id: job.id,
           },
         });
-        if (saveError) throw saveError;
-        if (savedQuiz?.error) throw new Error(savedQuiz.error);
 
-        setProgress(100);
-        store.setField("generatedQuiz", { ...savedQuiz, questions: quizData.questions });
-        store.setField("generating", false);
-        store.nextStep();
+        if (invokeError) {
+          // If the invoke itself fails, check if it's a non-2xx error we can parse
+          let errorMsg = "Generation failed";
+          try {
+            if (typeof invokeError === "object" && invokeError.message) errorMsg = invokeError.message;
+          } catch {}
+          if (errorMsg.includes("non-2xx") || errorMsg.includes("WORKER_LIMIT")) {
+            // The background job may still be running, continue polling
+            console.log("[StepGenerating] invoke returned error but job may be processing, polling...");
+          } else {
+            throw new Error(errorMsg);
+          }
+        }
+
+        // Poll for completion
+        pollRef.current = setInterval(async () => {
+          try {
+            const { data: status } = await supabase.functions.invoke("check-generation", {
+              body: { job_id: job.id },
+            });
+
+            if (!status) return;
+
+            // Update progress from server
+            if (status.progress) {
+              setProgress(Math.max(progress, status.progress));
+            }
+
+            if (status.status === "completed" && status.result) {
+              cleanup();
+              setProgress(92);
+              store.setField("generationStatus", "Saving quiz...");
+
+              // Save quiz
+              const quizData = status.result;
+              const { data: savedQuiz, error: saveError } = await supabase.functions.invoke("save-quiz", {
+                body: {
+                  title: quizData.title,
+                  description: quizData.description,
+                  questions: quizData.questions,
+                  source_urls: store.sourceUrl ? [store.sourceUrl] : [],
+                  created_by: user!.id,
+                  org_id: profile.org_id,
+                  model: store.model,
+                },
+              });
+
+              if (saveError) throw saveError;
+              if (savedQuiz?.error) throw new Error(savedQuiz.error);
+
+              setProgress(100);
+              if (quizData.warning) {
+                toast({ title: "Note", description: quizData.warning });
+              }
+              store.setField("generatedQuiz", { ...savedQuiz, questions: quizData.questions });
+              store.setField("generating", false);
+              store.nextStep();
+            } else if (status.status === "failed") {
+              cleanup();
+              throw new Error(status.error || "Generation failed");
+            }
+          } catch (pollErr: any) {
+            cleanup();
+            store.setField("generating", false);
+            store.setField("error", pollErr.message || "Generation failed");
+            toast({ title: "Generation failed", description: pollErr.message, variant: "destructive" });
+          }
+        }, 2500);
+
       } catch (err: any) {
+        cleanup();
         store.setField("generating", false);
         store.setField("error", err.message || "Generation failed");
         toast({ title: "Generation failed", description: err.message, variant: "destructive" });
-      } finally {
-        clearInterval(statusInterval);
-        clearInterval(progressInterval);
       }
     };
 
     generate();
-    return () => { clearInterval(statusInterval); clearInterval(progressInterval); };
+    return cleanup;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -148,18 +185,38 @@ export function StepGenerating() {
     return (
       <div className="text-center py-16 space-y-6">
         <div className="inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-destructive/10 mx-auto">
-          <Sparkles className="h-8 w-8 text-destructive" />
+          <AlertTriangle className="h-8 w-8 text-destructive" />
         </div>
         <div className="space-y-2">
           <h3 className="font-display text-lg font-bold text-destructive">Generation Failed</h3>
           <p className="text-sm text-muted-foreground max-w-md mx-auto">{store.error}</p>
         </div>
-        <button
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
-          onClick={() => { store.setField("error", null); store.prevStep(); }}
-        >
-          ← Go back and try again
-        </button>
+        <div className="flex gap-3 justify-center">
+          <Button
+            variant="outline"
+            onClick={() => { store.setField("error", null); store.prevStep(); }}
+          >
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            Go Back
+          </Button>
+          <Button
+            onClick={() => {
+              store.setField("error", null);
+              started.current = false;
+              setProgress(5);
+              setStepIdx(0);
+              // Force re-render to restart
+              store.setField("generating", true);
+              setTimeout(() => {
+                started.current = false;
+                window.location.reload();
+              }, 100);
+            }}
+          >
+            <RotateCcw className="h-4 w-4 mr-2" />
+            Retry
+          </Button>
+        </div>
       </div>
     );
   }
@@ -177,7 +234,6 @@ export function StepGenerating() {
         >
           <CurrentIcon className="h-10 w-10 text-primary" />
         </motion.div>
-        {/* Orbiting dot */}
         <motion.div
           animate={{ rotate: -360 }}
           transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
@@ -229,6 +285,10 @@ export function StepGenerating() {
           />
         ))}
       </div>
+
+      <p className="text-xs text-muted-foreground/60">
+        This usually takes 15-30 seconds depending on the AI model
+      </p>
     </div>
   );
 }
