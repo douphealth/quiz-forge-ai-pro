@@ -1,6 +1,10 @@
 import { create } from "zustand";
+import { OPENROUTER_MODELS } from "@/lib/openrouter";
+import type { ApiQuiz } from "@/shared/api";
+import type { QuestionType } from "@/shared/quiz";
 
-export type AIProvider = "lovable" | "openrouter";
+/** "free" is our own AI on the server, "openrouter" is the user's own key in the browser. */
+export type AIProvider = "free" | "openrouter";
 
 export interface QuizGenerationConfig {
   // Step 1: Source
@@ -14,18 +18,15 @@ export interface QuizGenerationConfig {
   // Step 2: Config
   numQuestions: number;
   difficulty: "easy" | "medium" | "hard" | "mixed";
-  questionTypes: string[];
+  questionTypes: QuestionType[];
   language: string;
   focusTopics: string[];
   provider: AIProvider;
   model: string;
-  openrouterApiKey: string;
 
   // State
   currentStep: number;
-  generating: boolean;
-  generationStatus: string;
-  generatedQuiz: any | null;
+  generatedQuiz: ApiQuiz | null;
   error: string | null;
 }
 
@@ -49,12 +50,9 @@ const initialState: QuizGenerationConfig = {
   questionTypes: ["multiple_choice"],
   language: "English",
   focusTopics: [],
-  provider: "lovable",
-  model: "google/gemini-3-flash-preview",
-  openrouterApiKey: "",
+  provider: "free",
+  model: OPENROUTER_MODELS[0].value,
   currentStep: 0,
-  generating: false,
-  generationStatus: "",
   generatedQuiz: null,
   error: null,
 };

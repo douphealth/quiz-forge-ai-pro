@@ -6,11 +6,11 @@ import { Button } from "@/components/ui/button";
 import { useQuizzes } from "@/hooks/useQuizzes";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { LoadingSkeleton } from "@/components/shared/LoadingSkeleton";
-import { FileText, Sparkles, Eye, Edit, Globe, GlobeLock } from "lucide-react";
+import { AlertTriangle, FileText, Sparkles, Globe, GlobeLock } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 
 export default function QuizzesPage() {
-  const { data: quizzes, isLoading } = useQuizzes();
+  const { data: quizzes, isLoading, error, refetch } = useQuizzes();
   const navigate = useNavigate();
 
   if (isLoading) {
@@ -24,7 +24,7 @@ export default function QuizzesPage() {
 
   return (
     <div className="max-w-4xl space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold">Quizzes</h1>
           <p className="text-sm text-muted-foreground mt-1">
@@ -36,7 +36,15 @@ export default function QuizzesPage() {
         </Button>
       </div>
 
-      {!quizzes || quizzes.length === 0 ? (
+      {!quizzes ? (
+        <EmptyState
+          icon={AlertTriangle}
+          title="Your quizzes could not be loaded"
+          description={error?.message || ""}
+          actionLabel="Try again"
+          onAction={() => refetch()}
+        />
+      ) : quizzes.length === 0 ? (
         <EmptyState
           icon={FileText}
           title="No quizzes yet"
@@ -63,8 +71,8 @@ export default function QuizzesPage() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="font-display font-semibold truncate">{quiz.title}</h3>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      {quiz.created_at ? formatDistanceToNow(new Date(quiz.created_at), { addSuffix: true }) : ""}
+                    <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                      {quiz.question_count} questions · taken {quiz.attempt_count}× · {formatDistanceToNow(new Date(quiz.created_at), { addSuffix: true })}
                       {quiz.ai_model && ` · ${quiz.ai_model}`}
                     </p>
                   </div>

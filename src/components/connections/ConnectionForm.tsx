@@ -2,57 +2,45 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Loader2, Plus, CheckCircle2, XCircle, Wifi } from "lucide-react";
 import { useConnections } from "@/hooks/useConnections";
 import { toast } from "@/hooks/use-toast";
+import { withScheme } from "@/lib/utils";
+import { connectionFormSchema } from "@/lib/validations";
 
 export function ConnectionForm() {
   const [open, setOpen] = useState(false);
   const [siteUrl, setSiteUrl] = useState("");
   const [siteName, setSiteName] = useState("");
-  const [authType, setAuthType] = useState("none");
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<boolean | null>(null);
   const { createConnection, testConnection } = useConnections();
 
-  const handleTest = async () => {
-    if (!siteUrl.trim()) return;
-    setTesting(true);
-    setTestResult(null);
-    const result = await testConnection(siteUrl.trim());
-    setTestResult(result);
-    setTesting(false);
-    if (result) {
-      toast({ title: "Connection successful!", description: "WordPress REST API is accessible." });
-    } else {
-      toast({ title: "Connection failed", description: "Could not reach the WordPress REST API.", variant: "destructive" });
-    }
-  };
+  const handleTest = () => testConnection.mutate(withScheme(siteUrl));
 
   const handleSubmit = () => {
-    if (!siteUrl.trim() || !siteName.trim()) return;
-    createConnection.mutate(
-      { site_url: siteUrl.trim(), site_name: siteName.trim(), auth_type: authType },
-      {
-        onSuccess: () => {
-          setOpen(false);
-          setSiteUrl("");
-          setSiteName("");
-          setAuthType("none");
-          setTestResult(null);
-        },
-      }
-    );
+    const form = connectionFormSchema.safeParse({ site_url: withScheme(siteUrl), site_name: siteName.trim() });
+    if (form.success === false) {
+      toast({ title: "Failed to add connection", description: form.error.issues[0].message, variant: "destructive" });
+      return;
+    }
+    createConnection.mutate({ site_url: form.data.site_url, site_name: form.data.site_name }, {
+      onSuccess: () => {
+        setOpen(false);
+        setSiteUrl("");
+        setSiteName("");
+        testConnection.reset();
+      },
+    });
   };
 
   const handleUrlBlur = () => {
     if (siteUrl && !siteName) {
       try {
-        const url = new URL(siteUrl);
+        const url = new URL(withScheme(siteUrl));
         setSiteName(url.hostname.replace("www.", ""));
-      } catch {}
+      } catch {
+        /* not an address yet: the name stays empty */
+      }
     }
   };
 
@@ -64,7 +52,7 @@ export function ConnectionForm() {
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-display">Add WordPress Connection</DialogTitle>
-          <DialogDescription>Connect a WordPress site to browse and generate quizzes from its content.</DialogDescription>
+          <DialogDescription>Connect a WordPress site to browse its newest posts and generate quizzes from them. Only public posts are read; no password is needed.</DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
@@ -74,13 +62,13 @@ export function ConnectionForm() {
                 id="site-url"
                 placeholder="https://example.com"
                 value={siteUrl}
-                onChange={(e) => { setSiteUrl(e.target.value); setTestResult(null); }}
+                onChange={(e) => { setSiteUrl(e.target.value); testConnection.reset(); }}
                 onBlur={handleUrlBlur}
               />
-              <Button type="button" variant="outline" size="icon" onClick={handleTest} disabled={testing || !siteUrl.trim()} title="Test connection">
-                {testing ? <Loader2 className="h-4 w-4 animate-spin" /> :
-                  testResult === true ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> :
-                  testResult === false ? <XCircle className="h-4 w-4 text-destructive" /> :
+              <Button type="button" variant="outline" size="icon" className="shrink-0" onClick={handleTest} disabled={testConnection.isPending || !siteUrl.trim()} title="Test connection" aria-label="Test connection">
+                {testConnection.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> :
+                  testConnection.isSuccess ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> :
+                  testConnection.isError ? <XCircle className="h-4 w-4 text-destructive" /> :
                   <Wifi className="h-4 w-4" />}
               </Button>
             </div>
@@ -88,17 +76,6 @@ export function ConnectionForm() {
           <div className="space-y-2">
             <Label htmlFor="site-name">Site Name</Label>
             <Input id="site-name" placeholder="My WordPress Blog" value={siteName} onChange={(e) => setSiteName(e.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label>Auth Type</Label>
-            <Select value={authType} onValueChange={setAuthType}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">None (Public API)</SelectItem>
-                <SelectItem value="basic">Basic Auth</SelectItem>
-                <SelectItem value="application_password">Application Password</SelectItem>
-              </SelectContent>
-            </Select>
           </div>
         </div>
         <DialogFooter>

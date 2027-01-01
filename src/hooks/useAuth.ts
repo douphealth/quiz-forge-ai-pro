@@ -1,33 +1,19 @@
-import { useEffect, useState, useCallback } from "react";
-import { supabase } from "@/integrations/supabase/client";
-import type { User, Session } from "@supabase/supabase-js";
+import { useCallback } from "react";
+import { useAuthStore } from "@/stores/authStore";
+import { toast } from "@/hooks/use-toast";
+import { errorText } from "@/lib/utils";
 
 export function useAuth() {
-  const [user, setUser] = useState<User | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
-        setSession(session);
-        setUser(session?.user ?? null);
-        setLoading(false);
-      }
-    );
-
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      setLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
-  }, []);
+  const user = useAuthStore((s) => s.user);
+  const loading = useAuthStore((s) => s.loading);
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut();
+    try {
+      await useAuthStore.getState().signOut();
+    } catch (err) {
+      toast({ title: "You are still signed in", description: errorText(err), variant: "destructive" });
+    }
   }, []);
 
-  return { user, session, loading, signOut };
+  return { user, loading, signOut };
 }

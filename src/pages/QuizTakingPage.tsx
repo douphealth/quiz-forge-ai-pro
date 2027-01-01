@@ -1,172 +1,33 @@
-import { useEffect, useState, useCallback } from "react";
-import { useParams, useNavigate, useLocation } from "react-router-dom";
+import { useCallback, useMemo, useState } from "react";
+import { useParams, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { supabase } from "@/integrations/supabase/client";
 import { useQuizSessionStore } from "@/stores/quizSessionStore";
+import { useQuiz, useSendAttempt } from "@/hooks/useQuizzes";
+import { useQuizExport } from "@/hooks/useQuizExport";
 import { QuizTimer } from "@/components/quiz/QuizTimer";
 import { QuizProgress } from "@/components/quiz/QuizProgress";
 import { QuestionRenderer } from "@/components/quiz/QuestionRenderer";
 import { QuizResults } from "@/components/quiz/QuizResults";
+import { SaveQuizButton } from "@/components/quiz/SaveQuizButton";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { LoadingSkeleton } from "@/components/shared/LoadingSkeleton";
-import { ArrowLeft, ArrowRight, Send, Target } from "lucide-react";
-import type { Json } from "@/integrations/supabase/types";
-
-interface QuizData {
-  id: string;
-  title: string;
-  description?: string | null;
-  config?: any;
-  questions: Array<{
-    id: string;
-    question_text: string;
-    question_type: string;
-    options: string[];
-    correct_answer: string | null;
-    explanation: string | null;
-    difficulty: string | null;
-    points: number | null;
-    order_index: number;
-    bloom_taxonomy_level?: string | null;
-  }>;
-}
+import {
+  attemptsUsed, countAttempt, inShownOrder, isPreview, previewToQuiz, quizSettings, readPreview, toSavedOrder,
+  type PlayableQuiz, type ShownQuestion,
+} from "@/lib/quizSession";
+import { ArrowLeft, ArrowRight, Check, Copy, Download, Send, Target } from "lucide-react";
 
 export default function QuizTakingPage() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const location = useLocation();
-  const [quiz, setQuiz] = useState<QuizData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [started, setStarted] = useState(false);
+  const preview = useMemo(() => {
+    const kept = isPreview(slug) && readPreview(slug);
+    return kept ? previewToQuiz(slug, kept) : null;
+  }, [slug]);
+  const { data: saved, isLoading, error } = useQuiz(isPreview(slug) ? undefined : slug);
 
-  const store = useQuizSessionStore();
-
-  useEffect(() => {
-    if (!slug) return;
-
-    // Check for preview quiz in location state
-    const previewQuiz = (location.state as any)?.previewQuiz;
-    if (previewQuiz) {
-      const quizData: QuizData = {
-        id: previewQuiz.id,
-        title: previewQuiz.title,
-        description: previewQuiz.description,
-        questions: (previewQuiz.questions || []).map((q: any, i: number) => ({
-          id: q.id || `q-${i}`,
-          question_text: q.question_text || q.question,
-          question_type: q.question_type || "multiple_choice",
-          options: q.options || [],
-          correct_answer: String(q.correct_answer ?? q.correctAnswer ?? 0),
-          explanation: q.explanation || null,
-          difficulty: q.difficulty || "medium",
-          points: q.points || 1,
-          order_index: i,
-          bloom_taxonomy_level: q.bloom_taxonomy_level || null,
-        })),
-      };
-      setQuiz(quizData);
-      setLoading(false);
-      return;
-    }
-
-    const fetchQuiz = async () => {
-      let { data, error: err } = await supabase
-        .from("quizzes")
-        .select("id, title, description, config, status, visibility")
-        .or(`slug.eq.${slug},id.eq.${slug}`)
-        .single();
-
-      if (err || !data) {
-        setError("Quiz not found");
-        setLoading(false);
-        return;
-      }
-
-      if (data.status !== "published" && data.visibility !== "public") {
-        // Allow draft quizzes to be previewed
-      }
-
-      const { data: questions, error: qErr } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", data.id)
-        .order("order_index");
-
-      if (qErr) {
-        setError("Failed to load questions");
-        setLoading(false);
-        return;
-      }
-
-      const parsedQuestions = (questions || []).map((q) => ({
-        ...q,
-        options: Array.isArray(q.options) ? (q.options as string[]) : [],
-      }));
-
-      setQuiz({
-        id: data.id,
-        title: data.title,
-        description: data.description,
-        config: data.config,
-        questions: parsedQuestions,
-      });
-      setLoading(false);
-    };
-    fetchQuiz();
-  }, [slug, location.state]);
-
-  const handleStart = useCallback(() => {
-    if (!quiz) return;
-    const timeLimitMinutes = quiz.config?.time_limit_minutes;
-    store.initSession(
-      quiz.questions.length,
-      timeLimitMinutes ? timeLimitMinutes * 60 : null
-    );
-    setStarted(true);
-  }, [quiz, store]);
-
-  const handleSubmit = useCallback(async () => {
-    if (!quiz) return;
-    store.submitQuiz();
-
-    let earned = 0;
-    let total = 0;
-    quiz.questions.forEach((q, i) => {
-      const pts = q.points || 1;
-      total += pts;
-      const userAnswer = store.answers[i];
-      if (userAnswer !== null && String(userAnswer) === String(q.correct_answer)) {
-        earned += pts;
-      }
-    });
-
-    const scorePercent = total > 0 ? Math.round((earned / total) * 100) : 0;
-    const timeSpent = Math.round((Date.now() - store.startTime) / 1000);
-
-    if (!quiz.id.startsWith("preview-")) {
-      try {
-        await supabase.from("quiz_sessions").insert({
-          quiz_id: quiz.id,
-          score: earned,
-          score_percent: scorePercent,
-          total_points: total,
-          earned_points: earned,
-          status: "completed",
-          completed_at: new Date().toISOString(),
-          time_spent_seconds: timeSpent,
-          answers: store.answers as unknown as Json,
-        });
-      } catch {}
-    }
-  }, [quiz, store]);
-
-  const handleTimerEnd = useCallback(() => {
-    handleSubmit();
-  }, [handleSubmit]);
-
-  if (loading) {
+  if (isLoading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-2xl">
@@ -176,20 +37,72 @@ export default function QuizTakingPage() {
     );
   }
 
-  if (error || !quiz) {
+  const quiz = preview || saved;
+
+  if (!quiz?.questions.length) {
+    const problem = quiz
+      ? "This quiz has no questions yet."
+      : error?.message || "A preview exists only in the browser tab it was made in.";
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-4 sm:p-6">
         <div className="text-center space-y-4 max-w-sm mx-auto">
           <Target className="h-10 w-10 sm:h-12 sm:w-12 text-muted-foreground mx-auto" />
-          <h2 className="font-display text-xl sm:text-2xl font-bold">{error || "Quiz not found"}</h2>
+          <h2 className="font-display text-xl sm:text-2xl font-bold">{quiz?.title || "Quiz not available"}</h2>
+          <p className="text-sm text-muted-foreground">{problem}</p>
           <Button onClick={() => navigate("/")} className="w-full sm:w-auto">Go Home</Button>
         </div>
       </div>
     );
   }
 
+  return (
+    <QuizSession
+      key={quiz.id}
+      quiz={quiz}
+      role={preview ? "maker" : saved.owner ? "owner" : "visitor"}
+      published={saved?.status === "published"}
+    />
+  );
+}
+
+interface QuizSessionProps {
+  quiz: PlayableQuiz;
+  /** The maker of a preview has not saved it yet; the owner has; a visitor only takes the quiz. */
+  role: "maker" | "owner" | "visitor";
+  published: boolean;
+}
+
+function QuizSession({ quiz, role, published }: QuizSessionProps) {
+  const navigate = useNavigate();
+  const store = useQuizSessionStore();
+  const { mutate: sendAttempt } = useSendAttempt(quiz.id);
+  const { copied, copyHtml, download } = useQuizExport(quiz);
+  /** The questions of this attempt in the order they are shown; null before the start. */
+  const [questions, setQuestions] = useState<ShownQuestion[] | null>(null);
+  const [used, setUsed] = useState(() => attemptsUsed(quiz.id));
+
+  const settings = useMemo(() => quizSettings(quiz.config), [quiz.config]);
+  const maxAttempts = role === "visitor" ? settings.max_attempts : null;
+  const mayStart = !maxAttempts || used < maxAttempts;
+
+  const handleStart = () => {
+    const shown = inShownOrder(quiz.questions, settings);
+    store.initSession(shown.length, settings.time_limit_minutes && settings.time_limit_minutes * 60);
+    setQuestions(shown);
+  };
+
+  const handleSubmit = useCallback(() => {
+    const { isSubmitted, submitQuiz } = useQuizSessionStore.getState();
+    if (!questions || isSubmitted) return;
+    submitQuiz();
+    if (role === "maker") return;
+    setUsed(countAttempt(quiz.id));
+    const { answers, timeSpentSeconds } = useQuizSessionStore.getState();
+    sendAttempt({ answers: toSavedOrder(questions, answers), time_spent_seconds: timeSpentSeconds });
+  }, [questions, quiz.id, role, sendAttempt]);
+
   // START SCREEN
-  if (!started) {
+  if (!questions) {
     const totalPoints = quiz.questions.reduce((s, q) => s + (q.points || 1), 0);
     const estMinutes = Math.ceil(quiz.questions.length * 1.5);
     const difficulties = quiz.questions.reduce((acc, q) => {
@@ -232,28 +145,47 @@ export default function QuizTakingPage() {
                 <div className="text-[10px] sm:text-xs text-muted-foreground uppercase tracking-wider mt-0.5">Points</div>
               </div>
               <div className="rounded-xl bg-card border border-border p-3 sm:p-4">
-                <div className="text-xl sm:text-2xl font-bold text-primary font-display">{estMinutes}m</div>
-                <div className="text-[10px] sm:text-xs text-muted-foreground uppercase tracking-wider mt-0.5">Est. Time</div>
+                <div className="text-xl sm:text-2xl font-bold text-primary font-display">{settings.time_limit_minutes || estMinutes}m</div>
+                <div className="text-[10px] sm:text-xs text-muted-foreground uppercase tracking-wider mt-0.5">
+                  {settings.time_limit_minutes ? "Time Limit" : "Est. Time"}
+                </div>
               </div>
             </div>
 
             {/* Difficulty breakdown */}
-            {Object.keys(difficulties).length > 0 && (
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {Object.entries(difficulties).map(([d, count]) => (
-                  <span
-                    key={d}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-muted text-muted-foreground capitalize"
-                  >
-                    {d}: {count}
-                  </span>
-                ))}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {Object.entries(difficulties).map(([d, count]) => (
+                <span
+                  key={d}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-muted text-muted-foreground capitalize"
+                >
+                  {d}: {count}
+                </span>
+              ))}
+            </div>
 
-            <Button onClick={handleStart} size="lg" className="gap-2 px-8 w-full sm:w-auto font-semibold text-base">
-              Start Quiz <ArrowRight className="h-4 w-4" />
-            </Button>
+            <div className="space-y-3">
+              <Button onClick={handleStart} disabled={!mayStart} size="lg" className="gap-2 px-8 w-full sm:w-auto font-semibold text-base">
+                Start Quiz <ArrowRight className="h-4 w-4" />
+              </Button>
+              {maxAttempts && (
+                <p className="text-xs text-muted-foreground">
+                  {mayStart ? `Attempt ${used + 1} of ${maxAttempts}` : `You have used all attempts for this quiz (${maxAttempts}).`}
+                </p>
+              )}
+              {role !== "visitor" && (
+                <div className="flex flex-wrap justify-center gap-2">
+                  {role === "maker" && <SaveQuizButton previewId={quiz.id} className="gap-1 text-xs" />}
+                  <Button onClick={copyHtml} variant="ghost" size="sm" className="gap-1 text-xs">
+                    {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copied ? "Copied!" : "Copy HTML"}
+                  </Button>
+                  <Button onClick={download} variant="ghost" size="sm" className="gap-1 text-xs">
+                    <Download className="h-3 w-3" /> Download
+                  </Button>
+                </div>
+              )}
+            </div>
           </motion.div>
         </main>
       </div>
@@ -261,11 +193,20 @@ export default function QuizTakingPage() {
   }
 
   if (store.isSubmitted) {
-    return <QuizResults quiz={quiz} />;
+    return (
+      <QuizResults
+        quiz={quiz}
+        questions={questions}
+        settings={settings}
+        shareable={published}
+        onRetake={mayStart ? handleStart : undefined}
+        saveButton={role === "maker" && <SaveQuizButton previewId={quiz.id} className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" />}
+      />
+    );
   }
 
-  const question = quiz.questions[store.currentQuestionIndex];
-  const totalQuestions = quiz.questions.length;
+  const question = questions[store.currentQuestionIndex];
+  const totalQuestions = questions.length;
   const answeredCount = store.answers.filter((a) => a !== null).length;
   const isLastQuestion = store.currentQuestionIndex === totalQuestions - 1;
 
@@ -282,7 +223,7 @@ export default function QuizTakingPage() {
           </h1>
           <div className="flex items-center gap-2 sm:gap-4">
             {store.timeRemaining !== null && (
-              <QuizTimer timeRemaining={store.timeRemaining} onTimerEnd={handleTimerEnd} />
+              <QuizTimer timeRemaining={store.timeRemaining} onTimerEnd={handleSubmit} />
             )}
             <span className="text-xs sm:text-sm text-muted-foreground font-medium whitespace-nowrap">
               {store.currentQuestionIndex + 1}/{totalQuestions}

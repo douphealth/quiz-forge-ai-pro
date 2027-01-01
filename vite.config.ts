@@ -11,6 +11,8 @@ export default defineConfig(({ mode }) => ({
     hmr: {
       overlay: false,
     },
+    // "npm run dev:server" in a second window; server/.dev.vars holds PAGE_KEY=local
+    proxy: { "/api": { target: "http://127.0.0.1:8787", headers: { "x-page-key": "local" } } },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
   resolve: {

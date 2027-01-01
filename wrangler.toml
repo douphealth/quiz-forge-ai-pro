@@ -1,0 +1,8 @@
+# The website (Cloudflare Pages). The server behind /api is a Worker of its own: see server/wrangler.jsonc.
+# Needs one secret, the same as the server's: npx wrangler pages secret put PAGE_KEY
+name = "quiz-forge-ai-pro"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-04-02"
+
+[vars]
+API_URL = "https://quizforge-api.papalexios.workers.dev"

@@ -1,0 +1,13 @@
+{
+  // Deploy: npm run deploy:server   (before a website version that needs something new from it)
+  // Needs one secret, the same as the website's: npx wrangler secret put PAGE_KEY -c server/wrangler.jsonc
+  "name": "quizforge-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "ai": { "binding": "AI" },
+  "durable_objects": { "bindings": [{ "name": "APP", "class_name": "QuizForge" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QuizForge"] }],
+  "observability": { "enabled": true }
+}

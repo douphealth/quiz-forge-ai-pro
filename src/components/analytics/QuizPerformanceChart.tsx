@@ -48,7 +48,7 @@ export function QuizPerformanceChart({ data }: QuizPerformanceChartProps) {
                 dataKey="avgScore"
                 stroke="hsl(172, 66%, 50%)"
                 strokeWidth={2}
-                dot={false}
+                dot={{ r: 2 }}
                 connectNulls
                 name="Avg Score %"
               />
