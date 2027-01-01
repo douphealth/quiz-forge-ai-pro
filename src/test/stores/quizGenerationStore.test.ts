@@ -11,9 +11,8 @@ describe("quizGenerationStore", () => {
     expect(state.sourceType).toBe("url");
     expect(state.numQuestions).toBe(10);
     expect(state.difficulty).toBe("medium");
-    expect(state.provider).toBe("lovable");
+    expect(state.provider).toBe("free");
     expect(state.currentStep).toBe(0);
-    expect(state.generating).toBe(false);
     expect(state.error).toBeNull();
   });
 
@@ -49,13 +48,13 @@ describe("quizGenerationStore", () => {
     const store = useQuizGenerationStore.getState();
     store.setField("sourceUrl", "https://test.com");
     store.setField("numQuestions", 20);
-    store.setField("generating", true);
+    store.setField("error", "Something went wrong");
     store.nextStep();
     store.reset();
     const resetState = useQuizGenerationStore.getState();
     expect(resetState.sourceUrl).toBe("");
     expect(resetState.numQuestions).toBe(10);
-    expect(resetState.generating).toBe(false);
+    expect(resetState.error).toBeNull();
     expect(resetState.currentStep).toBe(0);
   });
 
@@ -67,9 +66,9 @@ describe("quizGenerationStore", () => {
   it("handles provider and model changes", () => {
     const { setField } = useQuizGenerationStore.getState();
     setField("provider", "openrouter");
-    setField("model", "anthropic/claude-3.5-sonnet");
+    setField("model", "anthropic/claude-sonnet-5.6");
     const s = useQuizGenerationStore.getState();
     expect(s.provider).toBe("openrouter");
-    expect(s.model).toBe("anthropic/claude-3.5-sonnet");
+    expect(s.model).toBe("anthropic/claude-sonnet-5.6");
   });
 });
