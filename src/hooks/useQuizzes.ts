@@ -1,48 +1,41 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { api, type QuizChanges } from "@/lib/api";
+import type { ApiQuestion, ApiQuiz, AttemptInput, NewQuiz, QuestionInput } from "@/shared/api";
 import { useAuth } from "./useAuth";
 import { toast } from "@/hooks/use-toast";
 
-export function useQuizzes(orgId?: string) {
+type LoadedQuiz = ApiQuiz & { owner: boolean };
+
+/** Lists and numbers are read again; an open quiz is already up to date, its other copies are read when next needed. */
+function refreshLists(queryClient: QueryClient) {
+  for (const key of ["quizzes", "global-analytics", "activity-feed", "ai-usage"]) {
+    queryClient.invalidateQueries({ queryKey: [key] });
+  }
+  queryClient.invalidateQueries({ queryKey: ["quiz"], refetchType: "none" });
+}
+
+function changeLoaded(queryClient: QueryClient, id: string, change: (quiz: LoadedQuiz) => LoadedQuiz) {
+  queryClient.setQueryData<LoadedQuiz>(["quiz", id], (old) => old && change(old));
+}
+
+export function useQuizzes() {
   const { user } = useAuth();
 
   return useQuery({
-    queryKey: ["quizzes", orgId],
-    queryFn: async () => {
-      let query = supabase
-        .from("quizzes")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (orgId) query = query.eq("org_id", orgId);
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return data;
-    },
+    queryKey: ["quizzes"],
+    queryFn: async () => (await api.quizzes()).quizzes,
     enabled: !!user,
-    staleTime: 5 * 60 * 1000,
   });
 }
 
-export function useQuiz(id: string | undefined) {
+export function useQuiz(idOrSlug: string | undefined) {
   return useQuery({
-    queryKey: ["quiz", id],
-    queryFn: async () => {
-      if (!id) throw new Error("No quiz ID");
-
-      const [quizRes, questionsRes] = await Promise.all([
-        supabase.from("quizzes").select("*").eq("id", id).single(),
-        supabase.from("questions").select("*").eq("quiz_id", id).order("order_index"),
-      ]);
-
-      if (quizRes.error) throw quizRes.error;
-      if (questionsRes.error) throw questionsRes.error;
-
-      return { ...quizRes.data, questions: questionsRes.data };
+    queryKey: ["quiz", idOrSlug],
+    queryFn: async (): Promise<LoadedQuiz> => {
+      const { quiz, owner } = await api.quiz(idOrSlug!);
+      return { ...quiz, owner };
     },
-    enabled: !!id,
-    staleTime: 5 * 60 * 1000,
+    enabled: !!idOrSlug,
   });
 }
 
@@ -50,26 +43,13 @@ export function useCreateQuiz() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (body: {
-      title: string;
-      description?: string;
-      questions: any[];
-      source_urls?: string[];
-      created_by: string;
-      org_id: string;
-      model?: string;
-    }) => {
-      const { data, error } = await supabase.functions.invoke("save-quiz", { body });
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-      return data;
-    },
+    mutationFn: async (body: NewQuiz) => (await api.createQuiz(body)).quiz,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["quizzes"] });
+      refreshLists(queryClient);
       toast({ title: "Quiz created!" });
     },
     onError: (err: Error) => {
-      toast({ title: "Failed to create quiz", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to save the quiz", description: err.message, variant: "destructive" });
     },
   });
 }
@@ -78,31 +58,20 @@ export function useUpdateQuiz() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ id, ...updates }: { id: string; [key: string]: any }) => {
-      const { data, error } = await supabase
-        .from("quizzes")
-        .update(updates)
-        .eq("id", id)
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    },
-    onMutate: async ({ id, ...updates }) => {
+    mutationFn: async ({ id, ...changes }: { id: string } & QuizChanges) => (await api.updateQuiz(id, changes)).quiz,
+    onMutate: async ({ id, ...changes }) => {
       await queryClient.cancelQueries({ queryKey: ["quiz", id] });
-      const previous = queryClient.getQueryData(["quiz", id]);
-      queryClient.setQueryData(["quiz", id], (old: any) => old ? { ...old, ...updates } : old);
-      return { previous, id };
+      const previous = queryClient.getQueryData<LoadedQuiz>(["quiz", id]);
+      changeLoaded(queryClient, id, (quiz) => ({ ...quiz, ...changes }));
+      return { previous };
     },
-    onError: (_err, _vars, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(["quiz", context.id], context.previous);
-      }
-      toast({ title: "Failed to update quiz", variant: "destructive" });
+    onSuccess: ({ questions, ...saved }, { id }) => {
+      changeLoaded(queryClient, id, (quiz) => ({ ...quiz, ...saved }));
+      refreshLists(queryClient);
     },
-    onSettled: (_data, _err, vars) => {
-      queryClient.invalidateQueries({ queryKey: ["quiz", vars.id] });
-      queryClient.invalidateQueries({ queryKey: ["quizzes"] });
+    onError: (err: Error, { id }, context) => {
+      if (context?.previous) queryClient.setQueryData(["quiz", id], context.previous);
+      toast({ title: "Failed to update quiz", description: err.message, variant: "destructive" });
     },
   });
 }
@@ -111,12 +80,9 @@ export function useDeleteQuiz() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("quizzes").delete().eq("id", id);
-      if (error) throw error;
-    },
+    mutationFn: (id: string) => api.deleteQuiz(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["quizzes"] });
+      refreshLists(queryClient);
       toast({ title: "Quiz deleted" });
     },
     onError: (err: Error) => {
@@ -125,27 +91,84 @@ export function useDeleteQuiz() {
   });
 }
 
-export function usePublishQuiz() {
+/* ---------- Questions ---------- */
+
+export function useAddQuestion(quizId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      const { data, error } = await supabase
-        .from("quizzes")
-        .update({ status: "published", visibility: "public", published_at: new Date().toISOString() })
-        .eq("id", id)
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    },
-    onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: ["quiz", id] });
-      queryClient.invalidateQueries({ queryKey: ["quizzes"] });
-      toast({ title: "Quiz published!" });
+    mutationFn: async (body: QuestionInput) => (await api.addQuestion(quizId, body)).question,
+    onSuccess: (question) => {
+      changeLoaded(queryClient, quizId, (quiz) => ({ ...quiz, questions: [...quiz.questions, question] }));
+      refreshLists(queryClient);
     },
     onError: (err: Error) => {
-      toast({ title: "Failed to publish", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to add a question", description: err.message, variant: "destructive" });
+    },
+  });
+}
+
+export function useUpdateQuestion(quizId: string, id: string) {
+  const queryClient = useQueryClient();
+  const change = (fields: Partial<ApiQuestion>) =>
+    changeLoaded(queryClient, quizId, (quiz) => ({
+      ...quiz,
+      questions: quiz.questions.map((q) => (q.id === id ? { ...q, ...fields } : q)),
+    }));
+
+  return useMutation({
+    // One after the other, so that an older text cannot arrive after a newer one.
+    scope: { id: `question-${id}` },
+    mutationFn: async (body: Partial<QuestionInput>) => (await api.updateQuestion(id, body)).question,
+    onMutate: (body) => change(body),
+    onSuccess: (question: ApiQuestion) => {
+      change(question);
+      queryClient.invalidateQueries({ queryKey: ["quiz"], refetchType: "none" });
+    },
+    onError: (err: Error) => {
+      queryClient.invalidateQueries({ queryKey: ["quiz", quizId] });
+      toast({ title: "Failed to save the question", description: err.message, variant: "destructive" });
+    },
+  });
+}
+
+export function useDeleteQuestion(quizId: string, id: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => api.deleteQuestion(id),
+    onSuccess: () => {
+      changeLoaded(queryClient, quizId, (quiz) => ({ ...quiz, questions: quiz.questions.filter((q) => q.id !== id) }));
+      refreshLists(queryClient);
+      toast({ title: "Question deleted" });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Failed to delete the question", description: err.message, variant: "destructive" });
+    },
+  });
+}
+
+/* ---------- Results ---------- */
+
+export function useQuizAttempts(quizId: string) {
+  return useQuery({
+    queryKey: ["quiz-attempts", quizId],
+    queryFn: async () => (await api.attempts(quizId)).attempts,
+    staleTime: 0, // other people add to them at any time
+  });
+}
+
+export function useSendAttempt(quizId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (body: AttemptInput) => api.sendAttempt(quizId, body),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["quizzes"] });
+      queryClient.invalidateQueries({ queryKey: ["global-analytics"] });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Your result was not recorded", description: err.message, variant: "destructive" });
     },
   });
 }

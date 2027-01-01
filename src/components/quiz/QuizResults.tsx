@@ -1,136 +1,59 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { useCopy } from "@/hooks/useCopy";
+import { useQuizExport } from "@/hooks/useQuizExport";
 import { useQuizSessionStore } from "@/stores/quizSessionStore";
 import { cn } from "@/lib/utils";
+import type { PlayableQuiz, QuizSettings, ShownQuestion } from "@/lib/quizSession";
+import { answerText, isCorrect, score } from "@/shared/quiz";
 import {
   RotateCcw, Home, CheckCircle2, XCircle,
-  ChevronDown, ChevronUp, Copy, Download, Loader2, Check,
-  Share2, Lightbulb, Trophy, Target,
+  ChevronDown, ChevronUp, Copy, Download, Check,
+  Share2, Lightbulb,
 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
-import { toast } from "@/hooks/use-toast";
-import quizSuccessImg from "@/assets/quiz-success.png";
+import quizSuccessImg from "@/assets/quiz-success.webp";
 
 interface QuizResultsProps {
-  quiz: {
-    id: string;
-    title: string;
-    description?: string | null;
-    config?: any;
-    questions: Array<{
-      id: string;
-      question_text: string;
-      question_type: string;
-      options: string[];
-      correct_answer: string | null;
-      explanation: string | null;
-      difficulty: string | null;
-      points: number | null;
-    }>;
-  };
+  quiz: PlayableQuiz;
+  /** The questions as they were shown, which is the order that the answers in the store have. */
+  questions: ShownQuestion[];
+  settings: QuizSettings;
+  /** Only a published quiz can be opened by somebody else. */
+  shareable: boolean;
+  /** Missing when no attempt is left. */
+  onRetake?: () => void;
+  saveButton?: ReactNode;
 }
 
-export function QuizResults({ quiz }: QuizResultsProps) {
+export function QuizResults({ quiz, questions, settings, shareable, onRetake, saveButton }: QuizResultsProps) {
   const navigate = useNavigate();
-  const store = useQuizSessionStore();
+  const { answers, timeSpentSeconds } = useQuizSessionStore();
+  const { copied, copyHtml, download } = useQuizExport(quiz);
+  const { copied: linkCopied, copy: copyLink } = useCopy();
   const [expandedQ, setExpandedQ] = useState<number | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [copied, setCopied] = useState(false);
 
-  const config = quiz.config || {};
-  const showCorrect = config.show_correct_answers !== false;
-  const showExplanations = config.show_explanations !== false;
-  const passingScore = config.passing_score_percent || 70;
-
-  const results = useMemo(() => {
-    let earned = 0;
-    let total = 0;
-    let correct = 0;
-
-    quiz.questions.forEach((q, i) => {
-      const pts = q.points || 1;
-      total += pts;
-      const userAnswer = store.answers[i];
-      if (userAnswer !== null && String(userAnswer) === String(q.correct_answer)) {
-        earned += pts;
-        correct++;
-      }
-    });
-
-    const scorePercent = total > 0 ? Math.round((earned / total) * 100) : 0;
-    const passed = scorePercent >= passingScore;
-    const timeSpent = Math.round((Date.now() - store.startTime) / 1000);
-    const unanswered = store.answers.filter((a) => a === null).length;
-
-    return { earned, total, correct, scorePercent, passed, timeSpent, unanswered };
-  }, [quiz, store, passingScore]);
-
-  const handleExport = async (action: "copy" | "download") => {
-    setExporting(true);
-    try {
-      const body = quiz.id.startsWith("preview-")
-        ? {
-            quiz_data: {
-              title: quiz.title,
-              description: quiz.description || "",
-              questions: quiz.questions.map((q) => ({
-                question_text: q.question_text,
-                question_type: q.question_type || "multiple_choice",
-                options: q.options || [],
-                correct_answer: String(q.correct_answer ?? 0),
-                explanation: q.explanation || "",
-                difficulty: q.difficulty || "medium",
-                points: q.points || 1,
-              })),
-            },
-          }
-        : { quiz_id: quiz.id };
-
-      const { data, error } = await supabase.functions.invoke("export-quiz-html", { body });
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      if (action === "copy") {
-        await navigator.clipboard.writeText(data.html);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2500);
-        toast({ title: "HTML copied!" });
-      } else {
-        const blob = new Blob([data.html], { type: "text/html" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${quiz.title.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase()}.html`;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-    } catch (err: any) {
-      toast({ title: "Export failed", description: err.message, variant: "destructive" });
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const handleRetake = () => {
-    store.initSession(quiz.questions.length);
-  };
+  const results = useMemo(() => score(questions, answers), [questions, answers]);
+  const passed = results.percent >= settings.passing_score;
 
   const handleShare = async () => {
     const url = window.location.href;
-    if (navigator.share) {
+    if (!navigator.share) {
+      copyLink(url);
+      return;
+    }
+    try {
       await navigator.share({ title: quiz.title, url });
-    } else {
-      await navigator.clipboard.writeText(url);
-      toast({ title: "Quiz link copied!" });
+    } catch {
+      /* the share window was closed without choosing anything */
     }
   };
 
-  const minutes = Math.floor(results.timeSpent / 60);
-  const seconds = results.timeSpent % 60;
+  const minutes = Math.floor(timeSpentSeconds / 60);
+  const seconds = timeSpentSeconds % 60;
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -152,7 +75,7 @@ export function QuizResults({ quiz }: QuizResultsProps) {
           <img src={quizSuccessImg} alt="Quiz Complete" className="w-16 h-16 sm:w-20 sm:h-20 mx-auto" loading="lazy" width={512} height={512} />
 
           {/* Confetti dots */}
-          {results.passed && (
+          {passed && (
             <div className="relative h-0">
               {Array.from({ length: 16 }).map((_, i) => (
                 <motion.div
@@ -189,12 +112,12 @@ export function QuizResults({ quiz }: QuizResultsProps) {
                 strokeWidth="8" strokeLinecap="round"
                 strokeDasharray={2 * Math.PI * 65}
                 initial={{ strokeDashoffset: 2 * Math.PI * 65 }}
-                animate={{ strokeDashoffset: 2 * Math.PI * 65 * (1 - results.scorePercent / 100) }}
+                animate={{ strokeDashoffset: 2 * Math.PI * 65 * (1 - results.percent / 100) }}
                 transition={{ duration: 1.5, ease: "easeOut", delay: 0.3 }}
                 transform="rotate(-90 75 75)"
               />
               <text x="75" y="68" textAnchor="middle" className="fill-foreground" style={{ fontSize: 36, fontWeight: 800 }}>
-                {results.scorePercent}%
+                {results.percent}%
               </text>
               <text x="75" y="90" textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.15em" }}>
                 Score
@@ -204,29 +127,34 @@ export function QuizResults({ quiz }: QuizResultsProps) {
 
           <div className="space-y-2">
             <h2 className="font-display text-2xl sm:text-3xl font-bold">
-              {results.passed ? "🎉 Excellent Work!" : "💪 Keep Learning!"}
+              {passed ? "🎉 Excellent Work!" : "💪 Keep Learning!"}
             </h2>
             <p className="text-xs sm:text-sm text-muted-foreground">
-              {results.correct}/{quiz.questions.length} correct · {results.earned}/{results.total} pts · {minutes}m {seconds}s
+              {results.correct}/{questions.length} correct · {results.earned}/{results.total} pts · {minutes}m {seconds}s
             </p>
-            <Badge variant={results.passed ? "default" : "destructive"} className="text-[10px] sm:text-xs">
-              {results.passed ? "PASSED" : "BELOW PASSING"} ({passingScore}% needed)
+            <Badge variant={passed ? "default" : "destructive"} className="text-[10px] sm:text-xs">
+              {passed ? "PASSED" : "BELOW PASSING"} ({settings.passing_score}% needed)
             </Badge>
           </div>
 
           {/* Actions */}
           <div className="flex flex-wrap gap-2 sm:gap-3 justify-center">
-            <Button onClick={handleRetake} className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
-              <RotateCcw className="h-3.5 w-3.5" /> Retake
-            </Button>
-            <Button onClick={handleShare} variant="outline" className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
-              <Share2 className="h-3.5 w-3.5" /> Share
-            </Button>
-            <Button onClick={() => handleExport("copy")} variant="outline" disabled={exporting} className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
-              {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            {onRetake && (
+              <Button onClick={onRetake} className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
+                <RotateCcw className="h-3.5 w-3.5" /> Retake
+              </Button>
+            )}
+            {saveButton}
+            {shareable && (
+              <Button onClick={handleShare} variant="outline" className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
+                <Share2 className="h-3.5 w-3.5" /> {linkCopied ? "Link copied!" : "Share"}
+              </Button>
+            )}
+            <Button onClick={copyHtml} variant="outline" className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
+              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? "Copied!" : "Copy HTML"}
             </Button>
-            <Button onClick={() => handleExport("download")} variant="outline" disabled={exporting} className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
+            <Button onClick={download} variant="outline" className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
               <Download className="h-3.5 w-3.5" /> Download
             </Button>
             <Button variant="ghost" onClick={() => navigate("/")} className="gap-1.5 text-xs sm:text-sm h-9 sm:h-10" size="sm">
@@ -241,9 +169,9 @@ export function QuizResults({ quiz }: QuizResultsProps) {
             <Lightbulb className="h-5 w-5 text-primary" />
             Review Answers
           </h3>
-          {quiz.questions.map((q, i) => {
-            const userAnswer = store.answers[i];
-            const isCorrect = userAnswer !== null && String(userAnswer) === String(q.correct_answer);
+          {questions.map((q, i) => {
+            const userAnswer = answers[i];
+            const right = isCorrect(q, userAnswer);
             const isExpanded = expandedQ === i;
 
             return (
@@ -256,13 +184,13 @@ export function QuizResults({ quiz }: QuizResultsProps) {
                 <Card
                   className={cn(
                     "border-l-4 cursor-pointer transition-colors hover:bg-muted/30",
-                    isCorrect ? "border-l-success" : "border-l-destructive"
+                    right ? "border-l-success" : "border-l-destructive"
                   )}
                   onClick={() => setExpandedQ(isExpanded ? null : i)}
                 >
                   <CardContent className="py-2.5 sm:py-3 px-3 sm:px-6 space-y-2">
                     <div className="flex items-start gap-2">
-                      {isCorrect ? (
+                      {right ? (
                         <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5 text-success shrink-0 mt-0.5" />
                       ) : (
                         <XCircle className="h-4 w-4 sm:h-5 sm:w-5 text-destructive shrink-0 mt-0.5" />
@@ -285,25 +213,17 @@ export function QuizResults({ quiz }: QuizResultsProps) {
                       >
                         <p className="text-xs sm:text-sm">
                           <span className="text-muted-foreground">Your answer: </span>
-                          <span className={cn("font-medium", isCorrect ? "text-success" : "text-destructive")}>
-                            {userAnswer === null
-                              ? "Unanswered"
-                              : typeof userAnswer === "number" && q.options[userAnswer]
-                                ? `${String.fromCharCode(65 + userAnswer)}. ${q.options[userAnswer]}`
-                                : String(userAnswer)}
+                          <span className={cn("font-medium", right ? "text-success" : "text-destructive")}>
+                            {answerText(q, userAnswer)}
                           </span>
                         </p>
-                        {showCorrect && !isCorrect && q.correct_answer !== null && (
+                        {settings.show_correct_answers && !right && (
                           <p className="text-xs sm:text-sm">
                             <span className="text-muted-foreground">Correct: </span>
-                            <span className="text-success font-medium">
-                              {q.options[Number(q.correct_answer)]
-                                ? `${String.fromCharCode(65 + Number(q.correct_answer))}. ${q.options[Number(q.correct_answer)]}`
-                                : q.correct_answer}
-                            </span>
+                            <span className="text-success font-medium">{answerText(q, q.correct_answer)}</span>
                           </p>
                         )}
-                        {showExplanations && q.explanation && (
+                        {settings.show_explanations && q.explanation && (
                           <div className="text-[11px] sm:text-xs text-muted-foreground bg-muted/50 rounded-lg p-2.5 sm:p-3 leading-relaxed">
                             💡 {q.explanation}
                           </div>

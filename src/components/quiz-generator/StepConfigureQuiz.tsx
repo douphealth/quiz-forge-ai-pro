@@ -8,9 +8,14 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { X, Sparkles, Globe, Cpu, Key, Eye, EyeOff } from "lucide-react";
 import { useQuizGenerationStore, type AIProvider } from "@/stores/quizGenerationStore";
-import { useState } from "react";
+import { useAllowance } from "@/hooks/useQuizGeneration";
+import { useOpenRouterKey } from "@/hooks/useOpenRouterKey";
+import { OPENROUTER_MODELS } from "@/lib/openrouter";
+import type { QuestionType } from "@/shared/quiz";
+import { useEffect, useState } from "react";
+import { FreeAllowance } from "./FreeAllowance";
 
-const QUESTION_TYPES = [
+const QUESTION_TYPES: { id: QuestionType; label: string }[] = [
   { id: "multiple_choice", label: "Multiple Choice" },
   { id: "true_false", label: "True / False" },
   { id: "fill_blank", label: "Fill in the Blank" },
@@ -22,58 +27,46 @@ const DIFFICULTIES = [
   { value: "medium", label: "Medium", color: "bg-amber-500/10 text-amber-600" },
   { value: "hard", label: "Hard", color: "bg-rose-500/10 text-rose-600" },
   { value: "mixed", label: "Mixed", color: "bg-primary/10 text-primary" },
-];
-
-// Provider-specific model catalogs
-const PROVIDER_MODELS: Record<AIProvider, { value: string; label: string; badge?: string }[]> = {
-  lovable: [
-    { value: "google/gemini-3-flash-preview", label: "Gemini 3 Flash", badge: "Fast" },
-    { value: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash", badge: "Balanced" },
-    { value: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro", badge: "Best" },
-    { value: "openai/gpt-5-mini", label: "GPT-5 Mini" },
-    { value: "openai/gpt-5", label: "GPT-5", badge: "Premium" },
-  ],
-  openrouter: [
-    { value: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-    { value: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-    { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", badge: "Popular" },
-    { value: "anthropic/claude-3.5-sonnet", label: "Claude 3.5 Sonnet" },
-    { value: "openai/gpt-4o", label: "GPT-4o" },
-    { value: "openai/gpt-4o-mini", label: "GPT-4o Mini" },
-    { value: "meta-llama/llama-3.1-70b-instruct", label: "Llama 3.1 70B" },
-    { value: "deepseek/deepseek-r1", label: "DeepSeek R1" },
-  ],
-};
+] as const;
 
 const PROVIDER_INFO: Record<AIProvider, { label: string; icon: React.ReactNode; description: string }> = {
-  lovable: {
-    label: "Lovable AI",
+  free: {
+    label: "Free AI",
     icon: <Sparkles className="h-4 w-4" />,
     description: "Built-in AI — no API key needed",
   },
   openrouter: {
     label: "OpenRouter",
     icon: <Globe className="h-4 w-4" />,
-    description: "Access 200+ models including Claude, Gemini, Llama & more",
+    description: "Claude, Gemini, GPT & more with your own key",
   },
 };
 
+const MIN_QUESTIONS = 3;
+const MAX_QUESTIONS = 50;
+/** Used only until the server has said how many the free AI writes at a time. */
+const FREE_QUESTIONS = 20;
+
 export function StepConfigureQuiz() {
   const store = useQuizGenerationStore();
+  const { data: allowance } = useAllowance();
+  const [apiKey, setApiKey] = useOpenRouterKey();
   const [topicInput, setTopicInput] = useState("");
-  const [customModel, setCustomModel] = useState("");
-  const [useCustomModel, setUseCustomModel] = useState(false);
+  const [useCustomModel, setUseCustomModel] = useState(() => !OPENROUTER_MODELS.some((m) => m.value === store.model));
   const [showApiKey, setShowApiKey] = useState(false);
+  const [lowered, setLowered] = useState(false);
 
-  // Load saved API key from Settings on mount
-  useState(() => {
-    if (!store.openrouterApiKey) {
-      const saved = localStorage.getItem("quizforge_openrouter_api_key");
-      if (saved) store.setField("openrouterApiKey", saved);
+  const { numQuestions, setField } = store;
+  const maxQuestions = store.provider === "free" ? allowance?.max_questions ?? FREE_QUESTIONS : MAX_QUESTIONS;
+
+  useEffect(() => {
+    if (numQuestions > maxQuestions) {
+      setField("numQuestions", maxQuestions);
+      setLowered(true);
     }
-  });
+  }, [numQuestions, maxQuestions, setField]);
 
-  const toggleType = (id: string) => {
+  const toggleType = (id: QuestionType) => {
     const current = store.questionTypes;
     store.setField("questionTypes",
       current.includes(id) ? current.filter((t) => t !== id) : [...current, id]
@@ -93,16 +86,16 @@ export function StepConfigureQuiz() {
 
   const switchProvider = (provider: AIProvider) => {
     store.setField("provider", provider);
-    setUseCustomModel(false);
-    setCustomModel("");
-    // Set default model for the provider
-    const models = PROVIDER_MODELS[provider];
-    if (models.length > 0) {
-      store.setField("model", models[0].value);
-    }
+    setLowered(false);
   };
 
-  const currentModels = PROVIDER_MODELS[store.provider];
+  const switchToCustomModel = (custom: boolean) => {
+    setUseCustomModel(custom);
+    store.setField("model", custom ? "" : OPENROUTER_MODELS[0].value);
+  };
+
+  const canProceed =
+    store.questionTypes.length > 0 && (store.provider === "free" || (!!apiKey.trim() && !!store.model.trim()));
 
   return (
     <div className="space-y-6">
@@ -118,15 +111,21 @@ export function StepConfigureQuiz() {
           <span className="text-sm font-semibold text-primary">{store.numQuestions}</span>
         </div>
         <Slider
+          aria-label="Number of questions"
           value={[store.numQuestions]}
-          onValueChange={([v]) => store.setField("numQuestions", v)}
-          min={3}
-          max={30}
+          onValueChange={([v]) => { store.setField("numQuestions", v); setLowered(false); }}
+          min={MIN_QUESTIONS}
+          max={maxQuestions}
           step={1}
         />
         <div className="flex justify-between text-xs text-muted-foreground">
-          <span>3</span><span>30</span>
+          <span>{MIN_QUESTIONS}</span><span>{maxQuestions}</span>
         </div>
+        {lowered && (
+          <p className="text-xs text-muted-foreground" role="status">
+            Set to {maxQuestions}: the free AI writes up to {maxQuestions} questions at a time.
+          </p>
+        )}
       </div>
 
       {/* Difficulty */}
@@ -136,7 +135,8 @@ export function StepConfigureQuiz() {
           {DIFFICULTIES.map((d) => (
             <button
               key={d.value}
-              onClick={() => store.setField("difficulty", d.value as any)}
+              onClick={() => store.setField("difficulty", d.value)}
+              aria-pressed={store.difficulty === d.value}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all border ${
                 store.difficulty === d.value
                   ? `${d.color} border-current`
@@ -182,105 +182,94 @@ export function StepConfigureQuiz() {
             ))}
           </TabsList>
 
-          {(Object.keys(PROVIDER_INFO) as AIProvider[]).map((providerKey) => (
-            <TabsContent key={providerKey} value={providerKey} className="space-y-3 mt-3">
-              <p className="text-xs text-muted-foreground">{PROVIDER_INFO[providerKey].description}</p>
+          <TabsContent value="free" className="space-y-3 mt-3">
+            <p className="text-xs text-muted-foreground">{PROVIDER_INFO.free.description}</p>
+            <FreeAllowance allowance={allowance} />
+          </TabsContent>
 
-              {/* OpenRouter API Key Input */}
-              {providerKey === "openrouter" && (
-                <div className="space-y-1.5 p-3 rounded-lg border border-border bg-muted/30">
-                  <Label className="text-xs flex items-center gap-1.5">
-                    <Key className="h-3.5 w-3.5" />
-                    OpenRouter API Key
-                    <span className="text-muted-foreground font-normal">(optional — uses server key if empty)</span>
-                  </Label>
-                  <div className="relative">
-                    <Input
-                      type={showApiKey ? "text" : "password"}
-                      placeholder="sk-or-v1-..."
-                      value={store.openrouterApiKey}
-                      onChange={(e) => store.setField("openrouterApiKey", e.target.value)}
-                      className="pr-9 font-mono text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKey(!showApiKey)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    >
-                      {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    Get your key at{" "}
-                    <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                      openrouter.ai/keys
-                    </a>
-                    . Your key is sent securely and never stored.
-                  </p>
-                </div>
-              )}
+          <TabsContent value="openrouter" className="space-y-3 mt-3">
+            <p className="text-xs text-muted-foreground">{PROVIDER_INFO.openrouter.description}</p>
 
-              {!useCustomModel ? (
-                <div className="space-y-2">
-                  <Select value={store.model} onValueChange={(v) => store.setField("model", v)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select a model" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PROVIDER_MODELS[providerKey].map((m) => (
-                        <SelectItem key={m.value} value={m.value}>
-                          <span className="flex items-center gap-2">
-                            {m.label}
-                            {m.badge && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-primary/10 text-primary font-medium">
-                                {m.badge}
-                              </span>
-                            )}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {providerKey === "openrouter" && (
-                    <button
-                      className="text-xs text-primary hover:underline"
-                      onClick={() => setUseCustomModel(true)}
-                    >
-                      Use custom model ID (any OpenRouter model)
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <Input
-                    placeholder="e.g. anthropic/claude-opus-4, mistralai/mixtral-8x7b-instruct"
-                    value={customModel}
-                    onChange={(e) => {
-                      setCustomModel(e.target.value);
-                      store.setField("model", e.target.value);
-                    }}
-                  />
-                  <p className="text-[11px] text-muted-foreground">
-                    Enter any model ID from{" "}
-                    <a href="https://openrouter.ai/models" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                      openrouter.ai/models
-                    </a>
-                  </p>
-                  <button
-                    className="text-xs text-primary hover:underline"
-                    onClick={() => {
-                      setUseCustomModel(false);
-                      setCustomModel("");
-                      const models = PROVIDER_MODELS[providerKey];
-                      if (models.length > 0) store.setField("model", models[0].value);
-                    }}
-                  >
-                    ← Back to preset models
-                  </button>
-                </div>
-              )}
-            </TabsContent>
-          ))}
+            {/* OpenRouter API Key Input */}
+            <div className="space-y-1.5 p-3 rounded-lg border border-border bg-muted/30">
+              <Label htmlFor="openrouter-key" className="text-xs flex items-center gap-1.5">
+                <Key className="h-3.5 w-3.5" />
+                OpenRouter API Key
+                <span className="text-muted-foreground font-normal">(needed for these models)</span>
+              </Label>
+              <div className="relative">
+                <Input
+                  id="openrouter-key"
+                  type={showApiKey ? "text" : "password"}
+                  placeholder="sk-or-v1-..."
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  autoComplete="off"
+                  className="pr-9 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey(!showApiKey)}
+                  aria-label={showApiKey ? "Hide the key" : "Show the key"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Get your key at{" "}
+                <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                  openrouter.ai/keys
+                </a>
+                . It is kept in this browser and sent only to OpenRouter.
+              </p>
+            </div>
+
+            {!useCustomModel ? (
+              <div className="space-y-2">
+                <Select value={store.model} onValueChange={(v) => store.setField("model", v)}>
+                  <SelectTrigger aria-label="Model">
+                    <SelectValue placeholder="Select a model" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {OPENROUTER_MODELS.map((m) => (
+                      <SelectItem key={m.value} value={m.value}>
+                        <span className="flex items-center gap-2">
+                          {m.label}
+                          {m.badge && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-primary/10 text-primary font-medium">
+                              {m.badge}
+                            </span>
+                          )}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <button className="text-xs text-primary hover:underline" onClick={() => switchToCustomModel(true)}>
+                  Use custom model ID (any OpenRouter model)
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Input
+                  aria-label="Custom model ID"
+                  placeholder="e.g. mistralai/mistral-large-4-0"
+                  value={store.model}
+                  onChange={(e) => store.setField("model", e.target.value)}
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Enter any model ID from{" "}
+                  <a href="https://openrouter.ai/models" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                    openrouter.ai/models
+                  </a>
+                </p>
+                <button className="text-xs text-primary hover:underline" onClick={() => switchToCustomModel(false)}>
+                  ← Back to preset models
+                </button>
+              </div>
+            )}
+          </TabsContent>
         </Tabs>
       </div>
 
@@ -288,7 +277,7 @@ export function StepConfigureQuiz() {
       <div className="space-y-2">
         <Label>Language</Label>
         <Select value={store.language} onValueChange={(v) => store.setField("language", v)}>
-          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="Language"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="English">English</SelectItem>
             <SelectItem value="Spanish">Spanish</SelectItem>
@@ -303,9 +292,10 @@ export function StepConfigureQuiz() {
 
       {/* Focus Topics */}
       <div className="space-y-2">
-        <Label>Focus Topics (optional)</Label>
+        <Label htmlFor="focus-topic">Focus Topics (optional)</Label>
         <div className="flex gap-2">
           <Input
+            id="focus-topic"
             placeholder="Add a topic..."
             value={topicInput}
             onChange={(e) => setTopicInput(e.target.value)}
@@ -318,7 +308,7 @@ export function StepConfigureQuiz() {
             {store.focusTopics.map((t) => (
               <Badge key={t} variant="secondary" className="gap-1">
                 {t}
-                <button onClick={() => removeTopic(t)}><X className="h-3 w-3" /></button>
+                <button onClick={() => removeTopic(t)} aria-label={`Remove ${t}`}><X className="h-3 w-3" /></button>
               </Badge>
             ))}
           </div>
@@ -327,7 +317,7 @@ export function StepConfigureQuiz() {
 
       <div className="flex justify-between">
         <Button variant="outline" onClick={store.prevStep}>Back</Button>
-        <Button onClick={store.nextStep} disabled={store.questionTypes.length === 0}>Continue</Button>
+        <Button onClick={store.nextStep} disabled={!canProceed}>Continue</Button>
       </div>
     </div>
   );

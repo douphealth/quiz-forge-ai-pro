@@ -6,6 +6,7 @@ interface QuizSessionState {
   timeRemaining: number | null;
   isSubmitted: boolean;
   startTime: number;
+  timeSpentSeconds: number; // known once the quiz is submitted
 
   // Actions
   initSession: (totalQuestions: number, timeLimitSeconds?: number | null) => void;
@@ -24,6 +25,7 @@ export const useQuizSessionStore = create<QuizSessionState>((set, get) => ({
   timeRemaining: null,
   isSubmitted: false,
   startTime: Date.now(),
+  timeSpentSeconds: 0,
 
   initSession: (totalQuestions, timeLimitSeconds) =>
     set({
@@ -32,6 +34,7 @@ export const useQuizSessionStore = create<QuizSessionState>((set, get) => ({
       timeRemaining: timeLimitSeconds || null,
       isSubmitted: false,
       startTime: Date.now(),
+      timeSpentSeconds: 0,
     }),
 
   nextQuestion: (total) =>
@@ -49,11 +52,11 @@ export const useQuizSessionStore = create<QuizSessionState>((set, get) => ({
   selectAnswer: (questionIndex, answer) =>
     set((s) => {
       const newAnswers = [...s.answers];
-      newAnswers[questionIndex] = answer;
+      newAnswers[questionIndex] = answer === "" ? null : answer; // a typed answer that was deleted again is no answer
       return { answers: newAnswers };
     }),
 
-  submitQuiz: () => set({ isSubmitted: true }),
+  submitQuiz: () => set((s) => ({ isSubmitted: true, timeSpentSeconds: Math.round((Date.now() - s.startTime) / 1000) })),
 
   tick: () => {
     const state = get();
@@ -70,5 +73,6 @@ export const useQuizSessionStore = create<QuizSessionState>((set, get) => ({
       timeRemaining: null,
       isSubmitted: false,
       startTime: Date.now(),
+      timeSpentSeconds: 0,
     }),
 }));

@@ -87,17 +87,17 @@ describe("quizConfigSchema", () => {
 
 describe("loginSchema", () => {
   it("accepts valid credentials", () => {
-    const result = loginSchema.safeParse({ email: "user@example.com", password: "123456" });
+    const result = loginSchema.safeParse({ email: "user@example.com", password: "12345678" });
     expect(result.success).toBe(true);
   });
 
   it("rejects short password", () => {
-    const result = loginSchema.safeParse({ email: "user@example.com", password: "123" });
+    const result = loginSchema.safeParse({ email: "user@example.com", password: "1234567" });
     expect(result.success).toBe(false);
   });
 
   it("rejects invalid email", () => {
-    const result = loginSchema.safeParse({ email: "not-email", password: "123456" });
+    const result = loginSchema.safeParse({ email: "not-email", password: "12345678" });
     expect(result.success).toBe(false);
   });
 });
@@ -106,8 +106,8 @@ describe("signupSchema", () => {
   it("accepts matching passwords", () => {
     const result = signupSchema.safeParse({
       email: "test@test.com",
-      password: "123456",
-      confirm_password: "123456",
+      password: "12345678",
+      confirm_password: "12345678",
       full_name: "Test User",
     });
     expect(result.success).toBe(true);
@@ -116,8 +116,8 @@ describe("signupSchema", () => {
   it("rejects mismatched passwords", () => {
     const result = signupSchema.safeParse({
       email: "test@test.com",
-      password: "123456",
-      confirm_password: "654321",
+      password: "12345678",
+      confirm_password: "87654321",
       full_name: "Test User",
     });
     expect(result.success).toBe(false);
@@ -131,16 +131,22 @@ describe("quizSettingsSchema", () => {
       shuffle_answers: true,
       show_correct_answers: true,
       show_explanations: true,
-      passing_score_percent: 70,
-      visibility: "public",
+      passing_score: 70,
+      time_limit_minutes: null,
+      max_attempts: 3,
     });
     expect(result.success).toBe(true);
   });
 
   it("rejects passing_score out of range", () => {
     const result = quizSettingsSchema.safeParse({
-      passing_score_percent: 150,
+      passing_score: 150,
     });
     expect(result.success).toBe(false);
+  });
+
+  it("rejects limits that make no sense", () => {
+    expect(quizSettingsSchema.safeParse({ time_limit_minutes: 0 }).success).toBe(false);
+    expect(quizSettingsSchema.safeParse({ max_attempts: 1.5 }).success).toBe(false);
   });
 });

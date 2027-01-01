@@ -1,38 +1,46 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { useUpdateQuiz } from "@/hooks/useQuizzes";
+import { toast } from "@/hooks/use-toast";
+import { quizSettings, type QuizSettings } from "@/lib/quizSession";
+import { quizSettingsSchema } from "@/lib/validations";
+import type { QuizConfig } from "@/shared/api";
 import { Save, Loader2 } from "lucide-react";
-import type { Json } from "@/integrations/supabase/types";
 
 interface QuizSettingsPanelProps {
   quizId: string;
-  config: any;
+  config: QuizConfig;
 }
 
-export function QuizSettingsPanel({ quizId, config: initialConfig }: QuizSettingsPanelProps) {
+const TOGGLES = [
+  { key: "shuffle_questions", label: "Shuffle Questions" },
+  { key: "shuffle_answers", label: "Shuffle Answers" },
+  { key: "show_correct_answers", label: "Show Correct Answers" },
+  { key: "show_explanations", label: "Show Explanations" },
+] as const;
+
+export function QuizSettingsPanel({ quizId, config: savedConfig }: QuizSettingsPanelProps) {
   const updateQuiz = useUpdateQuiz();
-  const [config, setConfig] = useState({
-    time_limit_minutes: initialConfig?.time_limit_minutes || null,
-    shuffle_questions: initialConfig?.shuffle_questions ?? true,
-    shuffle_answers: initialConfig?.shuffle_answers ?? true,
-    show_correct_answers: initialConfig?.show_correct_answers ?? true,
-    show_explanations: initialConfig?.show_explanations ?? true,
-    passing_score_percent: initialConfig?.passing_score_percent || 70,
-    max_attempts: initialConfig?.max_attempts || null,
-    visibility: initialConfig?.visibility || "private",
-  });
+  const [config, setConfig] = useState(() => quizSettings(savedConfig));
 
   const handleSave = () => {
-    updateQuiz.mutate({ id: quizId, config: config as unknown as Json });
+    const checked = quizSettingsSchema.safeParse(config);
+    if (checked.success === false) {
+      toast({ title: "Settings not saved", description: checked.error.issues[0].message, variant: "destructive" });
+      return;
+    }
+    updateQuiz.mutate(
+      { id: quizId, config: { ...savedConfig, ...config } },
+      { onSuccess: () => toast({ title: "Settings saved" }) },
+    );
   };
 
-  const updateField = (field: string, value: any) => {
+  const updateField = <K extends keyof QuizSettings>(field: K, value: QuizSettings[K]) => {
     setConfig((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -45,8 +53,9 @@ export function QuizSettingsPanel({ quizId, config: initialConfig }: QuizSetting
         <CardContent className="space-y-6">
           {/* Time Limit */}
           <div className="space-y-2">
-            <Label>Time Limit (minutes)</Label>
+            <Label htmlFor="time-limit">Time Limit (minutes)</Label>
             <Input
+              id="time-limit"
               type="number"
               value={config.time_limit_minutes || ""}
               onChange={(e) => updateField("time_limit_minutes", e.target.value ? Number(e.target.value) : null)}
@@ -58,16 +67,12 @@ export function QuizSettingsPanel({ quizId, config: initialConfig }: QuizSetting
 
           {/* Toggles */}
           <div className="space-y-4">
-            {[
-              { key: "shuffle_questions", label: "Shuffle Questions" },
-              { key: "shuffle_answers", label: "Shuffle Answers" },
-              { key: "show_correct_answers", label: "Show Correct Answers" },
-              { key: "show_explanations", label: "Show Explanations" },
-            ].map(({ key, label }) => (
+            {TOGGLES.map(({ key, label }) => (
               <div key={key} className="flex items-center justify-between">
-                <Label>{label}</Label>
+                <Label htmlFor={key}>{label}</Label>
                 <Switch
-                  checked={config[key as keyof typeof config] as boolean}
+                  id={key}
+                  checked={config[key]}
                   onCheckedChange={(v) => updateField(key, v)}
                 />
               </div>
@@ -76,10 +81,11 @@ export function QuizSettingsPanel({ quizId, config: initialConfig }: QuizSetting
 
           {/* Passing Score */}
           <div className="space-y-2">
-            <Label>Passing Score: {config.passing_score_percent}%</Label>
+            <Label>Passing Score: {config.passing_score}%</Label>
             <Slider
-              value={[config.passing_score_percent]}
-              onValueChange={([v]) => updateField("passing_score_percent", v)}
+              aria-label="Passing score in percent"
+              value={[config.passing_score]}
+              onValueChange={([v]) => updateField("passing_score", v)}
               min={0}
               max={100}
               step={5}
@@ -88,31 +94,21 @@ export function QuizSettingsPanel({ quizId, config: initialConfig }: QuizSetting
 
           {/* Max Attempts */}
           <div className="space-y-2">
-            <Label>Max Attempts</Label>
+            <Label htmlFor="max-attempts">Max Attempts (per device)</Label>
             <Input
+              id="max-attempts"
               type="number"
               value={config.max_attempts || ""}
               onChange={(e) => updateField("max_attempts", e.target.value ? Number(e.target.value) : null)}
               placeholder="Unlimited"
               min={1}
+              max={100}
             />
           </div>
 
-          {/* Visibility */}
-          <div className="space-y-2">
-            <Label>Visibility</Label>
-            <Select value={config.visibility} onValueChange={(v) => updateField("visibility", v)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="private">Private</SelectItem>
-                <SelectItem value="org">Organization</SelectItem>
-                <SelectItem value="public">Public</SelectItem>
-                <SelectItem value="link_only">Link Only</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          <p className="text-sm text-muted-foreground">
+            A published quiz can be opened by anyone with the link, a draft only by you.
+          </p>
 
           <Button onClick={handleSave} disabled={updateQuiz.isPending} className="gap-2">
             {updateQuiz.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}

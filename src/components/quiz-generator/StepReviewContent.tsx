@@ -51,7 +51,7 @@ export function StepReviewContent() {
       <Card className="border-border/50">
         <CardContent className="py-4 space-y-1">
           <p className="text-xs text-muted-foreground">AI Model</p>
-          <p className="text-sm font-medium font-mono">{store.model}</p>
+          <p className="text-sm font-medium font-mono break-words">{store.provider === "free" ? "Free AI" : store.model}</p>
         </CardContent>
       </Card>
 
@@ -70,7 +70,9 @@ export function StepReviewContent() {
         <CardContent className="py-4">
           <p className="text-sm text-muted-foreground">
             Content length: <strong>{store.contentBody.length.toLocaleString()}</strong> characters.
-            Estimated generation time: <strong>10-30 seconds</strong>.
+            {store.provider === "free"
+              ? <>Estimated generation time: <strong>10-30 seconds</strong>.</>
+              : "The generation time depends on the AI model."}
           </p>
         </CardContent>
       </Card>

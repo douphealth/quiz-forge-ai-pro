@@ -25,7 +25,7 @@ export function Breadcrumbs() {
       </Link>
       {segments.slice(1).map((seg, i) => {
         const path = "/" + segments.slice(0, i + 2).join("/");
-        const label = labels[seg] || seg;
+        const label = labels[seg] || "Quiz";
         const isLast = i === segments.length - 2;
         return (
           <span key={path} className="flex items-center gap-1">

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useQuizSessionStore } from "@/stores/quizSessionStore";
 
 describe("quizSessionStore", () => {
@@ -55,11 +55,23 @@ describe("quizSessionStore", () => {
     expect(useQuizSessionStore.getState().answers[0]).toBeNull();
   });
 
-  it("submitQuiz sets isSubmitted", () => {
+  it("an emptied text field counts as not answered", () => {
+    const store = useQuizSessionStore.getState();
+    store.initSession(1);
+    store.selectAnswer(0, "Athens");
+    store.selectAnswer(0, "");
+    expect(useQuizSessionStore.getState().answers[0]).toBeNull();
+  });
+
+  it("submitQuiz sets isSubmitted and keeps the time it took", () => {
+    vi.useFakeTimers();
     const store = useQuizSessionStore.getState();
     store.initSession(3);
+    vi.advanceTimersByTime(65_000);
     store.submitQuiz();
+    vi.useRealTimers();
     expect(useQuizSessionStore.getState().isSubmitted).toBe(true);
+    expect(useQuizSessionStore.getState().timeSpentSeconds).toBe(65);
   });
 
   it("tick decrements timeRemaining and returns true at zero", () => {

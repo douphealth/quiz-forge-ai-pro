@@ -21,7 +21,6 @@ const difficultyColors: Record<string, string> = {
   easy: "bg-success/10 text-success border-success/20",
   medium: "bg-warning/10 text-warning border-warning/20",
   hard: "bg-destructive/10 text-destructive border-destructive/20",
-  expert: "bg-primary/10 text-primary border-primary/20",
 };
 
 export const QuestionRenderer = memo(function QuestionRenderer({
@@ -56,7 +55,7 @@ export const QuestionRenderer = memo(function QuestionRenderer({
       </h2>
 
       {/* Answer options */}
-      {(question_type === "multiple_choice" || question_type === "multiple-choice") && (
+      {question_type === "multiple_choice" && (
         <div className="space-y-2 sm:space-y-3">
           {options.map((opt, i) => {
             const isSelected = selectedAnswer === i;
@@ -64,6 +63,7 @@ export const QuestionRenderer = memo(function QuestionRenderer({
               <motion.button
                 key={i}
                 onClick={() => onSelectAnswer(i)}
+                aria-pressed={isSelected}
                 whileTap={{ scale: 0.98 }}
                 className={cn(
                   "w-full text-left px-3.5 py-3 sm:px-5 sm:py-4 rounded-xl border-2 transition-all duration-200",
@@ -97,7 +97,7 @@ export const QuestionRenderer = memo(function QuestionRenderer({
         </div>
       )}
 
-      {(question_type === "true_false" || question_type === "true-false") && (
+      {question_type === "true_false" && (
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
           {["True", "False"].map((opt, i) => {
             const isSelected = selectedAnswer === i;
@@ -105,6 +105,7 @@ export const QuestionRenderer = memo(function QuestionRenderer({
               <motion.button
                 key={opt}
                 onClick={() => onSelectAnswer(i)}
+                aria-pressed={isSelected}
                 whileTap={{ scale: 0.97 }}
                 className={cn(
                   "px-4 py-6 sm:px-6 sm:py-8 rounded-xl border-2 text-center font-display text-base sm:text-lg font-semibold transition-all active:scale-[0.98]",
@@ -126,6 +127,7 @@ export const QuestionRenderer = memo(function QuestionRenderer({
           value={(selectedAnswer as string) || ""}
           onChange={(e) => onSelectAnswer(e.target.value)}
           placeholder="Type your answer..."
+          aria-label="Your answer"
           className="w-full px-3.5 py-3 sm:px-4 sm:py-3 rounded-xl border-2 border-border bg-card focus:border-primary focus:outline-none text-sm sm:text-base transition-colors"
         />
       )}
@@ -135,6 +137,7 @@ export const QuestionRenderer = memo(function QuestionRenderer({
           value={(selectedAnswer as string) || ""}
           onChange={(e) => onSelectAnswer(e.target.value)}
           placeholder="Write your answer..."
+          aria-label="Your answer"
           rows={4}
           className="w-full px-3.5 py-3 sm:px-4 sm:py-3 rounded-xl border-2 border-border bg-card focus:border-primary focus:outline-none text-sm sm:text-base transition-colors resize-none"
         />

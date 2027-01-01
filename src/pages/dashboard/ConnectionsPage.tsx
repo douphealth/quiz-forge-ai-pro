@@ -5,14 +5,14 @@ import { ConnectionForm } from "@/components/connections/ConnectionForm";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent } from "@/components/ui/card";
-import { Link2 } from "lucide-react";
+import { AlertTriangle, Link2 } from "lucide-react";
 
 export default function ConnectionsPage() {
-  const { connections, isLoading, deleteConnection } = useConnections();
+  const { connections, isLoading, error, refetch, deleteConnection } = useConnections();
 
   return (
     <div className="max-w-4xl space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold">WordPress Connections</h1>
           <p className="text-sm text-muted-foreground mt-1">Manage your connected WordPress sites</p>
@@ -26,6 +26,14 @@ export default function ConnectionsPage() {
             <Card key={i}><CardContent className="p-6"><Skeleton className="h-6 w-1/2" /><Skeleton className="h-4 w-3/4 mt-2" /></CardContent></Card>
           ))}
         </div>
+      ) : error && connections.length === 0 ? (
+        <EmptyState
+          icon={AlertTriangle}
+          title="Your connections could not be loaded"
+          description={error.message}
+          actionLabel="Try again"
+          onAction={() => refetch()}
+        />
       ) : connections.length === 0 ? (
         <EmptyState
           icon={Link2}
