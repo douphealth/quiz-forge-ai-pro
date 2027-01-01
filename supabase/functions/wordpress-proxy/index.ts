@@ -10,14 +10,69 @@ function stripHtml(html: string): string {
   return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Only public web pages are fetched. Without this check anybody could make this server open
+ * addresses inside the hosting network (localhost, 10.x, 169.254.169.254 and so on).
+ */
+function publicUrl(raw: string, base?: string): URL {
+  let u: URL;
+  try { u = new URL(raw, base); } catch { throw new Error("This is not a valid web address"); }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const v4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/)?.slice(1).map(Number);
+  const reserved = v4 && (v4[0] === 0 || v4[0] === 10 || v4[0] === 127 || v4[0] >= 224 ||
+    (v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127) || (v4[0] === 169 && v4[1] === 254) ||
+    (v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] === 192 && v4[1] === 168) ||
+    (v4[0] === 192 && v4[1] === 0) || (v4[0] === 198 && (v4[1] === 18 || v4[1] === 19)));
+  const named = !v4 && (!host.includes(".") || host.includes(":") ||
+    /(^|\.)(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(host));
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port || reserved || named) {
+    throw new Error("Only public web addresses can be read");
+  }
+  return u;
+}
+
+const MAX_BYTES = 3_000_000;
+
+/** fetch() that checks the address again at every redirect, gives up after 15 seconds and reads at most 3 MB. */
+async function fetchPublic(raw: string): Promise<{ ok: boolean; status: number; text: string }> {
+  let u = publicUrl(raw);
+  const signal = AbortSignal.timeout(15_000);
+  for (let hop = 0; hop < 6; hop++) {
+    const resp = await fetch(u.href, {
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "QuizForgeAI/2.0 (content fetcher)" },
+    });
+    const next = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
+    if (next) {
+      await resp.body?.cancel();
+      u = publicUrl(next, u.href);
+      continue;
+    }
+    const reader = resp.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let size = 0;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+      if (size >= MAX_BYTES) { await reader.cancel(); break; }
+    }
+    return { ok: resp.ok, status: resp.status, text: text + decoder.decode() };
+  }
+  throw new Error("The address redirects too many times");
+}
+
 async function tryWpRestApi(origin: string, slug: string): Promise<{ title: string; content: string } | null> {
   // Try posts, then pages
   for (const type of ["posts", "pages"]) {
     try {
-      const apiUrl = `${origin}/wp-json/wp/v2/${type}?slug=${slug}&_fields=title,content`;
-      const resp = await fetch(apiUrl);
-      if (!resp.ok) { await resp.text(); continue; }
-      const items = await resp.json();
+      const apiUrl = `${origin}/wp-json/wp/v2/${type}?slug=${encodeURIComponent(decodeURIComponent(slug))}&_fields=title,content`;
+      const resp = await fetchPublic(apiUrl);
+      if (!resp.ok) continue;
+      const items = JSON.parse(resp.text);
       if (items?.length > 0) {
         return {
           title: stripHtml(items[0].title.rendered),
@@ -30,11 +85,9 @@ async function tryWpRestApi(origin: string, slug: string): Promise<{ title: stri
 }
 
 async function fetchAsHtml(url: string): Promise<{ title: string; content: string }> {
-  const resp = await fetch(url, {
-    headers: { "User-Agent": "QuizForgeAI/2.0 (content fetcher)" },
-  });
+  const resp = await fetchPublic(url);
   if (!resp.ok) throw new Error(`Failed to fetch URL (${resp.status})`);
-  const html = await resp.text();
+  const html = resp.text;
 
   // Extract title
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -86,7 +139,15 @@ serve(async (req) => {
       });
     }
 
-    const urlObj = new URL(url);
+    let urlObj: URL;
+    try {
+      urlObj = publicUrl(String(url).trim());
+    } catch (e) {
+      return new Response(JSON.stringify({ error: e.message }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     const origin = urlObj.origin;
     // Extract the last non-empty path segment as slug
     const pathSegments = urlObj.pathname.split("/").filter(Boolean);
@@ -110,7 +171,7 @@ serve(async (req) => {
     // Strategy 3: Direct HTML fetch + content extraction (works for any website)
     if (!result) {
       console.log("[wordpress-proxy] WP REST API failed, falling back to HTML extraction");
-      result = await fetchAsHtml(url);
+      result = await fetchAsHtml(urlObj.href);
     }
 
     return new Response(JSON.stringify(result), {

@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Zap, BookOpen, Brain, ArrowRight, Loader2, Settings2, Key, Eye, EyeOff, Sparkles, Shield, Globe, CheckCircle2, Star } from "lucide-react";
+import { Zap, BookOpen, Brain, ArrowRight, Loader2, Settings2, Key, Eye, EyeOff, Sparkles, Shield, Globe, CheckCircle2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
@@ -162,8 +162,13 @@ const Index = () => {
     } catch (err: any) {
       toast({
         title: "Failed to generate quiz",
-        description: err.message || "Something went wrong",
+        // FunctionsFetchError: the quiz service gave no answer at all. Its own text says nothing to a visitor.
+        description:
+          err?.name === "FunctionsFetchError"
+            ? "The quiz service cannot be reached right now. Nothing was generated. Please try again later."
+            : err?.message || "Something went wrong",
         variant: "destructive",
+        duration: 15000,
       });
     } finally {
       setLoading(false);
@@ -424,21 +429,6 @@ const Index = () => {
                 </Card>
               ))}
             </motion.div>
-          </div>
-        </section>
-
-        {/* Social proof */}
-        <section className="px-4 sm:px-6 py-8 sm:py-12 border-t border-border">
-          <div className="max-w-3xl mx-auto text-center space-y-4">
-            <div className="flex justify-center gap-1">
-              {[...Array(5)].map((_, i) => (
-                <Star key={i} className="h-4 w-4 sm:h-5 sm:w-5 fill-warning text-warning" />
-              ))}
-            </div>
-            <p className="text-sm sm:text-base text-muted-foreground italic">
-              "QuizForge AI generates quizzes that are genuinely useful for learning — the explanations alone are worth it."
-            </p>
-            <p className="text-xs text-muted-foreground">— Used by content creators & educators worldwide</p>
           </div>
         </section>
       </main>

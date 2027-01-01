@@ -17,44 +17,51 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    const { title, description, questions, source_urls, created_by, org_id, model, connection_id } = await req.json();
+    const { title, description, questions, source_urls, model, connection_id } = await req.json();
 
-    if (!title || !questions) {
+    if (!title || !Array.isArray(questions) || questions.length === 0) {
       return new Response(JSON.stringify({ error: "title and questions are required" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // Resolve created_by and org_id: use provided values, or fall back to
-    // extracting the user from the JWT, or use a default anonymous org.
-    let resolvedCreatedBy = created_by;
-    let resolvedOrgId = org_id;
-
-    if (!resolvedCreatedBy || !resolvedOrgId) {
-      // Try to get the user from the Authorization header
-      const authHeader = req.headers.get("authorization");
-      if (authHeader) {
-        const { data: { user } } = await supabase.auth.getUser(authHeader.replace("Bearer ", ""));
-        if (user) {
-          resolvedCreatedBy = resolvedCreatedBy || user.id;
-          if (!resolvedOrgId) {
-            const { data: profile } = await supabase
-              .from("profiles")
-              .select("org_id")
-              .eq("id", user.id)
-              .single();
-            resolvedOrgId = profile?.org_id;
-          }
-        }
-      }
-    }
-
-    if (!resolvedCreatedBy || !resolvedOrgId) {
+    // Who saves is read from the session token only. This function writes with the service
+    // role, which skips the row rules, so a created_by or org_id in the request body would let
+    // anybody write into somebody else's account. Both are ignored if they are sent.
+    const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+    const { data: session } = token ? await supabase.auth.getUser(token) : { data: null };
+    const user = session?.user;
+    if (!user) {
       return new Response(JSON.stringify({ error: "Authentication required. Please log in to save quizzes." }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("org_id")
+      .eq("id", user.id)
+      .single();
+    const orgId = profile?.org_id;
+    if (!orgId) {
+      return new Response(JSON.stringify({ error: "No organization found for your account." }), {
+        status: 403,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // A WordPress connection may be named only when it belongs to the same organization.
+    let connectionId: string | null = null;
+    if (connection_id) {
+      const { data: connection } = await supabase
+        .from("wp_connections")
+        .select("id")
+        .eq("id", connection_id)
+        .eq("org_id", orgId)
+        .maybeSingle();
+      connectionId = connection?.id ?? null;
     }
 
     // 1. Create the quiz  
@@ -64,10 +71,10 @@ serve(async (req) => {
         title,
         description: description || null,
         source_urls: source_urls || [],
-        created_by: resolvedCreatedBy,
-        org_id: resolvedOrgId,
+        created_by: user.id,
+        org_id: orgId,
         ai_model: model || null,
-        connection_id: connection_id || null,
+        connection_id: connectionId,
         status: "draft",
         visibility: "private",
       })
@@ -77,7 +84,7 @@ serve(async (req) => {
     if (quizError) throw quizError;
 
     // 2. Insert questions
-    const questionRows = questions.map((q: any, i: number) => ({
+    const questionRows = questions.map((q: Record<string, unknown>, i: number) => ({
       quiz_id: quiz.id,
       question_text: q.question_text || q.question,
       question_type: q.question_type || "multiple_choice",
